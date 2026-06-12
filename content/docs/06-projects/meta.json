@@ -1,0 +1,10 @@
+{
+  "title": "实战项目",
+  "description": "完整项目案例，从设计到部署实现你的创意",
+  "pages": [
+    "index",
+    "basic-walking",
+    "obstacle-avoidance",
+    "stairs-climbing"
+  ]
+}

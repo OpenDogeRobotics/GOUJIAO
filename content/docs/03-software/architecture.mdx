@@ -1,0 +1,95 @@
+---
+title: 软件架构
+description: 了解大狗的分层软件架构
+---
+
+# 软件架构 🏛️
+
+良好的软件架构是机器人系统稳定运行的基础。大狗采用经典的分层架构，确保各模块职责清晰、耦合度低。
+
+## 架构层次
+
+### 1. 硬件抽象层 (HAL)
+
+提供统一的硬件访问接口，屏蔽底层差异。
+
+```cpp
+// HAL 接口示例
+class HALInterface {
+public:
+    virtual bool init() = 0;
+    virtual bool readGPIO(int pin) = 0;
+    virtual bool writeGPIO(int pin, bool value) = 0;
+    virtual int readSPI(int device, uint8_t* data, int len) = 0;
+    virtual int readI2C(int device, uint8_t reg, uint8_t* data, int len) = 0;
+};
+```
+
+### 2. 驱动层 (Drivers)
+
+实现具体硬件设备的驱动程序。
+
+| 驱动模块 | 功能 | 文件 |
+|----------|------|------|
+| MotorDriver | 电机控制与状态读取 | `drivers/motor.cpp` |
+| IMUDriver | IMU 数据采集 | `drivers/imu.cpp` |
+| EncoderDriver | 编码器读取 | `drivers/encoder.cpp` |
+| PowerManager | 电池管理与监控 | `drivers/power.cpp` |
+
+### 3. 中间件层 (Middleware)
+
+提供进程间通信和任务调度。
+
+```cpp
+// ROS2 节点示例
+class DagouNode : public rclcpp::Node {
+public:
+    DagouNode() : Node("dagou_robot") {
+        // 创建发布者和订阅者
+        imu_pub_ = create_publisher<sensor_msgs::msg::Imu>("imu/data", 10);
+        cmd_sub_ = create_subscription<std_msgs::msg::Float64MultiArray>(
+            "joint_commands", 10, 
+            std::bind(&DagouNode::cmdCallback, this, _1));
+    }
+};
+```
+
+### 4. 应用层 (Application)
+
+实现具体的机器人行为。
+
+<Cards>
+  <Card title="状态机" href="#">
+    管理机器人运行状态（待机、行走、跌倒恢复等）
+  </Card>
+  <Card title="控制器" href="#">
+    实现具体的控制算法（MPC、WBC 等）
+  </Card>
+  <Card title="任务规划" href="#">
+    高级行为决策和路径规划
+  </Card>
+</Cards>
+
+## 线程模型
+
+```
+┌─────────────────────────────────────────┐
+│  主线程 (1kHz): 实时控制循环              │
+│  ├── 读取传感器数据                       │
+│  ├── 执行控制算法                         │
+│  └── 输出电机指令                         │
+├─────────────────────────────────────────┤
+│  通信线程 (100Hz): 数据交换               │
+│  ├── 发布 ROS 话题                        │
+│  └── 处理外部命令                         │
+├─────────────────────────────────────────┤
+│  监控线程 (10Hz): 系统状态               │
+│  ├── 电池监控                             │
+│  ├── 温度监控                             │
+│  └── 故障检测                             │
+└─────────────────────────────────────────┘
+```
+
+---
+
+> 📚 下一步: [通信协议](/docs/03-software/communication)

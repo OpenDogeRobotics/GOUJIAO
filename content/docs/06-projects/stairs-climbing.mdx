@@ -1,0 +1,298 @@
+---
+title: 楼梯攀爬
+description: 挑战复杂地形，实现楼梯攀爬和斜坡行走
+---
+
+# 楼梯攀爬 🏔️
+
+本项目是进阶挑战，让机械狗能够攀爬楼梯和在斜坡上稳定行走。
+
+## 项目目标
+
+- ✅ 识别楼梯和斜坡地形
+- ✅ 调整步态参数适应地形
+- ✅ 实现楼梯攀爬序列
+- ✅ 斜坡上的稳定行走
+
+## 挑战分析
+
+### 楼梯参数
+
+```
+典型楼梯尺寸:
+┌─────────────────────────────────┐
+│  踏面深度 (tread): 250-300mm    │
+│  踢面高度 (riser): 150-180mm    │
+│  坡度: 30-35°                   │
+│  台阶数: 10-15 级               │
+└─────────────────────────────────┘
+```
+
+### 关键挑战
+
+| 挑战 | 说明 | 解决方案 |
+|------|------|----------|
+| 足端碰撞 | 抬腿高度不足会踢到台阶 | 自适应抬腿高度 |
+| 重心不稳 | 身体前倾容易摔倒 | 身体姿态调整 |
+| 支撑面小 | 踏面有限，需要精确落足 | 视觉引导落足点 |
+| 冲击力大 | 下楼梯时冲击载荷 | 柔顺控制 |
+
+## 系统架构
+
+```
+┌─────────────────────────────────────────┐
+│           楼梯攀爬控制器                   │
+├─────────────────────────────────────────┤
+│  ┌─────────┐  ┌─────────┐  ┌─────────┐ │
+│  │  地形识别 │  │  步态调整 │  │  姿态控制 │ │
+│  │  深度相机 │  │  步长调整 │  │  前倾补偿 │ │
+│  │  点云处理 │  │  高度调整 │  │  重心控制 │ │
+│  └────┬────┘  └────┬────┘  └────┬────┘ │
+│       └─────────────┼─────────────┘      │
+│                     ▼                    │
+│            ┌─────────────┐               │
+│            │  状态机    │               │
+│            │(攀爬序列)  │               │
+│            └──────┬──────┘               │
+│                   ▼                      │
+│            ┌─────────────┐               │
+│            │  执行器    │               │
+│            └─────────────┘               │
+└─────────────────────────────────────────┘
+```
+
+## 实现步骤
+
+### 1. 地形识别
+
+```python
+class TerrainAnalyzer:
+    def __init__(self):
+        self.stair_detector = StairDetector()
+        self.slope_estimator = SlopeEstimator()
+    
+    def analyze(self, point_cloud):
+        """
+        分析地形类型和参数
+        """
+        # 提取地面平面
+        ground_plane = self.fit_ground_plane(point_cloud)
+        
+        # 检测台阶
+        stairs = self.stair_detector.detect(point_cloud, ground_plane)
+        
+        if stairs is not None:
+            return {
+                'type': 'stairs',
+                'tread': stairs.tread_depth,
+                'riser': stairs.riser_height,
+                'num_steps': stairs.num_steps
+            }
+        
+        # 检测斜坡
+        slope = self.slope_estimator.estimate(point_cloud)
+        if abs(slope) > 5:  # 大于 5 度视为斜坡
+            return {
+                'type': 'slope',
+                'angle': slope
+            }
+        
+        return {'type': 'flat'}
+```
+
+### 2. 自适应步态
+
+```python
+class AdaptiveGait:
+    def __init__(self, base_gait):
+        self.base_gait = base_gait
+        self.terrain_params = None
+    
+    def adjust_for_stairs(self, tread, riser):
+        """
+        调整步态参数适应楼梯
+        """
+        # 步长 = 踏面深度
+        step_length = tread
+        
+        # 抬腿高度 = 踢面高度 + 安全余量
+        step_height = riser + 0.02  # 2cm 余量
+        
+        # 身体前倾角度
+        body_pitch = np.arctan2(riser, tread)
+        
+        return {
+            'step_length': step_length,
+            'step_height': step_height,
+            'body_pitch': body_pitch,
+            'period': 0.8  # 楼梯上走得更慢
+        }
+    
+    def adjust_for_slope(self, angle):
+        """
+        调整步态参数适应斜坡
+        """
+        # 上坡：身体前倾，缩短步长
+        if angle > 0:
+            body_pitch = np.radians(angle)
+            step_length = 0.08  # 短步长
+        # 下坡：身体后仰，增加步频
+        else:
+            body_pitch = np.radians(angle)
+            step_length = 0.06
+        
+        return {
+            'step_length': step_length,
+            'body_pitch': body_pitch,
+            'period': 0.6
+        }
+```
+
+### 3. 攀爬状态机
+
+```python
+class StairClimbingFSM:
+    def __init__(self):
+        self.state = 'APPROACH'
+        self.current_step = 0
+        self.leg_sequence = ['RR', 'RL', 'FR', 'FL']  # 后腿上，前腿上
+    
+    def update(self, terrain_info, robot_state):
+        """攀爬状态机"""
+        
+        if self.state == 'APPROACH':
+            # 接近楼梯，调整姿态
+            if self.is_at_stair_edge(robot_state):
+                self.state = 'LIFT_HIND'
+        
+        elif self.state == 'LIFT_HIND':
+            # 后腿先上第一级
+            if self.lift_leg('RR', terrain_info['riser']):
+                self.state = 'LIFT_OTHER_HIND'
+        
+        elif self.state == 'LIFT_OTHER_HIND':
+            if self.lift_leg('RL', terrain_info['riser']):
+                self.current_step += 1
+                self.state = 'LIFT_FRONT'
+        
+        elif self.state == 'LIFT_FRONT':
+            # 前腿上
+            if self.lift_leg('FR', terrain_info['riser']):
+                self.state = 'LIFT_OTHER_FRONT'
+        
+        elif self.state == 'LIFT_OTHER_FRONT':
+            if self.lift_leg('FL', terrain_info['riser']):
+                if self.current_step < terrain_info['num_steps']:
+                    self.state = 'LIFT_HIND'
+                else:
+                    self.state = 'FINISH'
+        
+        elif self.state == 'FINISH':
+            # 恢复平地步态
+            return 'COMPLETE'
+        
+        return self.state
+    
+    def lift_leg(self, leg_name, height):
+        """抬起单腿并放置"""
+        # 生成抬腿轨迹
+        trajectory = self.generate_lift_trajectory(height)
+        
+        # 执行轨迹
+        for point in trajectory:
+            self.send_leg_command(leg_name, point)
+        
+        return True
+```
+
+### 4. 身体姿态补偿
+
+```python
+class BodyPostureCompensator:
+    def __init__(self):
+        self.kp_pitch = 500
+        self.kd_pitch = 50
+    
+    def compute_compensation(self, target_pitch, current_pitch, 
+                            current_pitch_vel):
+        """
+        计算身体姿态补偿力矩
+        """
+        pitch_error = target_pitch - current_pitch
+        
+        # PD 控制
+        compensation_torque = (self.kp_pitch * pitch_error + 
+                              self.kd_pitch * (-current_pitch_vel))
+        
+        # 分配到髋关节
+        hip_torques = self.distribute_to_hips(compensation_torque)
+        
+        return hip_torques
+    
+    def adjust_com_position(self, terrain_slope):
+        """
+        调整重心位置
+        """
+        # 上坡：重心前移
+        if terrain_slope > 0:
+            com_offset_x = 0.02  # 前移 2cm
+        # 下坡：重心后移
+        else:
+            com_offset_x = -0.02  # 后移 2cm
+        
+        return np.array([com_offset_x, 0, 0])
+```
+
+## 安全策略
+
+```python
+class SafetyMonitor:
+    def __init__(self):
+        self.max_roll = 15  # 最大侧倾角（度）
+        self.max_pitch = 20  # 最大俯仰角
+        self.max_force = 50  # 最大足端力（N）
+    
+    def check(self, robot_state):
+        """安全检查"""
+        warnings = []
+        
+        # 检查姿态
+        if abs(robot_state['roll']) > self.max_roll:
+            warnings.append("ROLL_TOO_HIGH")
+        
+        if abs(robot_state['pitch']) > self.max_pitch:
+            warnings.append("PITCH_TOO_HIGH")
+        
+        # 检查足端力
+        for leg, force in robot_state['foot_forces'].items():
+            if force > self.max_force:
+                warnings.append(f"FORCE_TOO_HIGH_{leg}")
+        
+        if warnings:
+            return {'safe': False, 'warnings': warnings}
+        
+        return {'safe': True}
+```
+
+## 测试建议
+
+1. **仿真阶段**: 先在 PyBullet 中搭建楼梯模型，验证算法
+2. **小台阶测试**: 从 2-3 级矮台阶开始
+3. **保护措施**: 使用安全带和软垫
+4. **渐进增加**: 逐步增加台阶高度和数量
+
+<Cards>
+  <Card title="地形分类" href="#">
+    使用深度学习进行地形类型识别
+  </Card>
+  <Card title="落足点规划" href="#">
+    优化足端落点，提高攀爬稳定性
+  </Card>
+  <Card title="柔顺控制" href="#">
+    实现足端力控制，适应不规则地形
+  </Card>
+</Cards>
+
+---
+
+> 🎉 **恭喜！** 你已完成所有实战项目。现在你可以尝试设计自己的机器人应用了！

@@ -1,0 +1,96 @@
+---
+title: 通信协议
+description: 掌握 CAN 总线、EtherCAT、UDP 等通信协议的配置与使用
+---
+
+# 通信协议 📡
+
+通信协议是机器人各模块之间数据交换的"语言"，选择合适的协议对系统性能至关重要。
+
+## CAN 总线
+
+CAN（Controller Area Network）是大狗电机控制的主要通信方式。
+
+### CAN 帧格式
+
+```
+┌──────────┬──────────┬──────────┬──────────┬──────────┐
+│  帧头     │  仲裁场   │  控制场   │  数据场   │  CRC     │
+│ (1 bit)  │ (29 bit) │ (6 bit)  │ (0-8B)  │ (15 bit) │
+└──────────┴──────────┴──────────┴──────────┴──────────┘
+```
+
+### 大狗 CAN 协议
+
+| CAN ID | 功能 | 方向 |
+|--------|------|------|
+| 0x100 + motor_id | 电机控制指令 | 主机 → 电机 |
+| 0x200 + motor_id | 电机状态反馈 | 电机 → 主机 |
+| 0x300 | 同步信号 | 主机 → 所有电机 |
+
+### 代码示例
+
+```cpp
+// 发送电机控制指令
+CANMessage msg;
+msg.id = 0x100 + motor_id;
+msg.len = 8;
+msg.data[0] = (position >> 8) & 0xFF;
+msg.data[1] = position & 0xFF;
+msg.data[2] = (velocity >> 8) & 0xFF;
+msg.data[3] = velocity & 0xFF;
+msg.data[4] = (torque >> 8) & 0xFF;
+msg.data[5] = torque & 0xFF;
+msg.data[6] = kp;
+msg.data[7] = kd;
+can_bus.send(msg);
+```
+
+## EtherCAT
+
+对于高性能应用，大狗支持 EtherCAT 总线。
+
+| 特性 | CAN | EtherCAT |
+|------|-----|----------|
+| 带宽 | 1 Mbps | 100 Mbps |
+| 实时性 | 良好 | 优秀 |
+| 拓扑 | 总线 | 菊花链 |
+| 成本 | 低 | 中 |
+
+## UDP 通信
+
+用于上位机与下位机之间的高带宽数据交换。
+
+```python
+import socket
+import struct
+
+# 创建 UDP socket
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+# 打包机器人状态数据
+state_data = struct.pack('12f', *joint_positions, *joint_velocities)
+sock.sendto(state_data, ('192.168.1.100', 8080))
+
+# 接收控制指令
+data, addr = sock.recvfrom(1024)
+cmd = struct.unpack('12f', data)
+```
+
+## 协议对比
+
+<Cards>
+  <Card title="CAN 总线" href="#">
+    适合电机控制，实时性好，成本低
+  </Card>
+  <Card title="EtherCAT" href="#">
+    适合高性能场景，带宽高，延迟低
+  </Card>
+  <Card title="UDP" href="#">
+    适合数据记录和上位机通信
+  </Card>
+</Cards>
+
+---
+
+> 📚 下一步: [ROS 集成](/docs/03-software/ros-integration)

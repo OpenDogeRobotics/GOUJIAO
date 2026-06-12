@@ -1,0 +1,10 @@
+{
+  "title": "控制算法",
+  "description": "四足机器人运动学、步态规划、平衡控制与轨迹优化",
+  "pages": [
+    "index",
+    "kinematics",
+    "gait-planning",
+    "balance-control"
+  ]
+}

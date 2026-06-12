@@ -1,0 +1,71 @@
+---
+title: 环境搭建
+description: 安装必要的工具链、依赖库与仿真环境
+---
+
+# 环境搭建 🛠️
+
+本节将指导你安装大狗项目所需的所有开发工具和依赖。
+
+## 系统要求
+
+- **操作系统**: Windows 10/11、macOS 13+ 或 Ubuntu 22.04+
+- **Python**: 3.10 或更高版本
+- **内存**: 建议 8GB 以上
+- **显卡**: 支持 CUDA 的 NVIDIA 显卡（可选，用于 AI 训练）
+
+## 安装步骤
+
+### 1. 克隆仓库
+
+```bash
+git clone https://github.com/your-org/dagou-teach.git
+cd dagou-teach
+```
+
+### 2. 安装 Python 依赖
+
+```bash
+pip install -r requirements.txt
+```
+
+### 3. 安装仿真环境
+
+```bash
+pip install pybullet
+# 或安装 Isaac Sim（高性能仿真）
+```
+
+### 4. 验证安装
+
+```bash
+python -c "import pybullet; print('PyBullet 安装成功')"
+```
+
+## 开发工具推荐
+
+<Cards>
+  <Card title="VS Code" href="https://code.visualstudio.com/">
+    推荐 IDE，配合 Python 和 C++ 扩展使用
+  </Card>
+  <Card title="Git" href="https://git-scm.com/">
+    版本控制工具
+  </Card>
+  <Card title="Docker" href="https://www.docker.com/">
+    可选，用于隔离开发环境
+  </Card>
+</Cards>
+
+## 常见问题
+
+**Q: Windows 上安装失败怎么办？**
+
+A: 尝试使用 WSL2 或 Docker 环境。
+
+**Q: 需要购买硬件才能开始吗？**
+
+A: 不需要！所有教程都支持纯仿真环境运行。
+
+---
+
+> 📚 下一步: [首次运行](/docs/01-quick-start/first-run)

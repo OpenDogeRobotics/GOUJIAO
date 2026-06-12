@@ -1,0 +1,209 @@
+---
+title: 视觉感知
+description: 利用计算机视觉技术实现环境感知、目标检测和地形分析
+---
+
+# 视觉感知 👁️
+
+视觉感知是具身智能的关键能力，让机器人能够"看懂"周围环境。
+
+## 传感器配置
+
+### 摄像头选型
+
+| 类型 | 分辨率 | 帧率 | 特点 | 用途 |
+|------|--------|------|------|------|
+| RGB 摄像头 | 1920×1080 | 30fps | 彩色图像 | 目标识别、导航 |
+| 深度相机 | 640×480 | 30fps | 深度信息 | 地形分析、避障 |
+| 事件相机 | - | 高动态 | 低延迟 | 高速运动 |
+| 鱼眼相机 | 1920×1080 | 30fps | 大视角 | 环境感知 |
+
+## 目标检测
+
+### YOLO 集成
+
+```python
+import cv2
+import torch
+
+class ObjectDetector:
+    def __init__(self, model_path='yolov8n.pt'):
+        # 加载 YOLO 模型
+        self.model = torch.hub.load('ultralytics/yolov5', 
+                                     'custom', 
+                                     path=model_path)
+    
+    def detect(self, image):
+        """
+        检测图像中的目标
+        """
+        results = self.model(image)
+        
+        detections = []
+        for det in results.xyxy[0]:
+            x1, y1, x2, y2, conf, cls = det
+            detections.append({
+                'bbox': [x1, y1, x2, y2],
+                'confidence': conf,
+                'class': int(cls)
+            })
+        
+        return detections
+```
+
+## 地形分析
+
+### 可通行性评估
+
+```python
+class TerrainAnalyzer:
+    def __init__(self):
+        self.height_threshold = 0.05  # 5cm
+        self.slope_threshold = 15     # 15度
+    
+    def analyze_terrain(self, depth_image, camera_intrinsics):
+        """
+        分析地形可通行性
+        """
+        # 深度图转点云
+        point_cloud = depth_to_pointcloud(depth_image, camera_intrinsics)
+        
+        # 计算局部高度图
+        height_map = compute_height_map(point_cloud)
+        
+        # 计算坡度
+        slope_map = compute_slope(height_map)
+        
+        # 可通行性判断
+        traversable = (height_map < self.height_threshold) & \
+                     (slope_map < self.slope_threshold)
+        
+        return {
+            'height_map': height_map,
+            'slope_map': slope_map,
+            'traversable': traversable
+        }
+```
+
+## 视觉 SLAM
+
+### ORB-SLAM3 集成
+
+```python
+class VisualSLAM:
+    def __init__(self):
+        self.slam = cv2.SLAM_create(cv2.SLAM_ORBSLAM3)
+        self.map_points = []
+    
+    def process_frame(self, image, timestamp):
+        """
+        处理单帧图像
+        """
+        pose = self.slam.track(image, timestamp)
+        
+        if self.slam.is_keyframe():
+            # 提取地图点
+            new_points = self.slam.get_map_points()
+            self.map_points.extend(new_points)
+        
+        return pose
+    
+    def get_trajectory(self):
+        """获取相机轨迹"""
+        return self.slam.get_trajectory()
+```
+
+## 端到端视觉导航
+
+### 基于 Transformer 的导航
+
+```python
+import torch.nn as nn
+
+class VisualNavigationPolicy(nn.Module):
+    def __init__(self):
+        super().__init__()
+        
+        # 视觉编码器 (ViT)
+        self.vision_encoder = ViT(
+            image_size=224,
+            patch_size=16,
+            dim=768,
+            depth=12,
+            heads=12
+        )
+        
+        # 导航 Transformer
+        self.navigator = nn.TransformerDecoder(
+            d_model=768,
+            nhead=8,
+            num_layers=6
+        )
+        
+        # 动作头
+        self.action_head = nn.Sequential(
+            nn.Linear(768, 256),
+            nn.ReLU(),
+            nn.Linear(256, 3)  # [vx, vy, angular_vel]
+        )
+    
+    def forward(self, images, goal):
+        """
+        参数:
+            images: [B, T, C, H, W] 图像序列
+            goal: [B, 3] 目标位置
+        返回:
+            actions: [B, 3] 动作指令
+        """
+        # 编码视觉特征
+        visual_features = self.vision_encoder(images)
+        
+        # 融合目标信息
+        features = self.navigator(visual_features, goal)
+        
+        # 输出动作
+        actions = self.action_head(features)
+        
+        return actions
+```
+
+## 多模态融合
+
+```
+┌─────────────────────────────────────────┐
+│           多模态感知系统                  │
+├─────────────────────────────────────────┤
+│  ┌─────────┐  ┌─────────┐  ┌─────────┐ │
+│  │  RGB    │  │  Depth  │  │  IMU    │ │
+│  │ 图像    │  │ 深度图  │  │ 惯性数据│ │
+│  └────┬────┘  └────┬────┘  └────┬────┘ │
+│       └─────────────┼─────────────┘      │
+│                     ▼                    │
+│            ┌─────────────┐                │
+│            │  特征融合层  │                │
+│            │ (Transformer)│               │
+│            └──────┬──────┘               │
+│                   ▼                      │
+│            ┌─────────────┐               │
+│            │  场景理解   │                │
+│            │  目标检测   │                │
+│            │  地形分析   │                │
+│            └─────────────┘               │
+└─────────────────────────────────────────┘
+```
+
+<Cards>
+  <Card title="YOLO" href="#">
+    实时目标检测
+  </Card>
+  <Card title="OpenVSLAM" href="#">
+    开源视觉 SLAM
+  </Card>
+  <Card title="Segment Anything" href="#">
+    通用图像分割
+  </Card>
+</Cards>
+
+---
+
+> 📚 下一步: [实战项目](/docs/06-projects)

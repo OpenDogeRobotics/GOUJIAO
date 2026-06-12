@@ -1,0 +1,221 @@
+---
+title: 避障导航
+description: 集成传感器和路径规划算法，实现自主避障导航
+---
+
+# 避障导航 🚧
+
+本项目将集成传感器和路径规划算法，让机械狗能够自主感知环境并避开障碍物。
+
+## 项目目标
+
+- ✅ 实时环境感知（激光雷达 / 深度相机）
+- ✅ 局部路径规划（避障）
+- ✅ 全局路径规划（目标导航）
+- ✅ 动态障碍物响应
+
+## 系统架构
+
+```
+┌─────────────────────────────────────────┐
+│           避障导航系统                     │
+├─────────────────────────────────────────┤
+│  ┌─────────┐  ┌─────────┐  ┌─────────┐ │
+│  │  感知层  │  │  规划层  │  │  执行层  │ │
+│  │  激光雷达 │  │  局部规划 │  │  控制器  │ │
+│  │  深度相机 │  │  全局规划 │  │  电机   │ │
+│  │  IMU    │  │  代价地图 │  │  执行器  │ │
+│  └────┬────┘  └────┬────┘  └────┬────┘ │
+│       └─────────────┼─────────────┘      │
+│                     ▼                    │
+│            ┌─────────────┐               │
+│            │  行为决策    │               │
+│            │ (状态机)    │               │
+│            └─────────────┘               │
+└─────────────────────────────────────────┘
+```
+
+## 实现步骤
+
+### 1. 代价地图构建
+
+```python
+class Costmap:
+    def __init__(self, resolution=0.05, size=10.0):
+        self.resolution = resolution
+        self.size = size
+        self.grid_size = int(size / resolution)
+        
+        # 初始化地图
+        self.map = np.zeros((self.grid_size, self.grid_size))
+        self.origin = np.array([size/2, size/2])  # 机器人位于中心
+    
+    def update_from_lidar(self, lidar_data):
+        """
+        从激光雷达数据更新代价地图
+        """
+        for angle, distance in lidar_data:
+            if distance < self.size / 2:
+                # 计算栅格坐标
+                x = int((distance * np.cos(angle) + self.origin[0]) / 
+                       self.resolution)
+                y = int((distance * np.sin(angle) + self.origin[1]) / 
+                       self.resolution)
+                
+                # 标记障碍物
+                if 0 <= x < self.grid_size and 0 <= y < self.grid_size:
+                    self.map[y, x] = 100  # 障碍物代价
+                    
+                    # 膨胀障碍物
+                    self.inflate_obstacle(x, y, radius=3)
+    
+    def inflate_obstacle(self, x, y, radius):
+        """膨胀障碍物，考虑机器人尺寸"""
+        for dx in range(-radius, radius+1):
+            for dy in range(-radius, radius+1):
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < self.grid_size and 0 <= ny < self.grid_size:
+                    dist = np.sqrt(dx**2 + dy**2)
+                    cost = max(0, 100 - dist * 20)
+                    self.map[ny, nx] = max(self.map[ny, nx], cost)
+```
+
+### 2. DWA 局部路径规划
+
+```python
+class DWALocalPlanner:
+    def __init__(self):
+        # 速度采样空间
+        self.vx_range = (-0.5, 1.0)    # 线速度范围
+        self.vy_range = (-0.3, 0.3)
+        self.vw_range = (-1.0, 1.0)    # 角速度范围
+        
+        # 评价函数权重
+        self.w_goal = 1.0      # 目标权重
+        self.w_obstacle = 2.0  # 避障权重
+        self.w_speed = 0.5     # 速度权重
+    
+    def plan(self, current_pose, goal_pose, costmap):
+        """
+        DWA 局部路径规划
+        """
+        best_trajectory = None
+        best_score = -float('inf')
+        
+        # 采样速度空间
+        for vx in np.linspace(self.vx_range[0], self.vx_range[1], 10):
+            for vw in np.linspace(self.vw_range[0], self.vw_range[1], 20):
+                # 模拟轨迹
+                trajectory = self.simulate_trajectory(
+                    current_pose, vx, 0, vw, dt=0.1, steps=10
+                )
+                
+                # 评价轨迹
+                score = self.evaluate_trajectory(
+                    trajectory, goal_pose, costmap
+                )
+                
+                if score > best_score:
+                    best_score = score
+                    best_trajectory = trajectory
+        
+        return best_trajectory[1] if best_trajectory else [0, 0, 0]
+    
+    def evaluate_trajectory(self, trajectory, goal, costmap):
+        """评价轨迹质量"""
+        # 目标接近度
+        final_pose = trajectory[-1]
+        goal_dist = np.linalg.norm(final_pose[:2] - goal[:2])
+        goal_score = -goal_dist
+        
+        # 障碍物代价
+        obstacle_cost = 0
+        for pose in trajectory:
+            x, y = int(pose[0] / costmap.resolution), \
+                   int(pose[1] / costmap.resolution)
+            if 0 <= x < costmap.grid_size and 0 <= y < costmap.grid_size:
+                obstacle_cost += costmap.map[y, x]
+        
+        # 速度得分（鼓励前进）
+        speed_score = trajectory[-1][0]  # vx
+        
+        total_score = (self.w_goal * goal_score + 
+                      self.w_obstacle * (-obstacle_cost) + 
+                      self.w_speed * speed_score)
+        
+        return total_score
+```
+
+### 3. 导航状态机
+
+```python
+class NavigationStateMachine:
+    def __init__(self):
+        self.state = 'IDLE'
+        self.planner = DWALocalPlanner()
+        self.costmap = Costmap()
+    
+    def update(self, sensor_data, goal):
+        """状态机更新"""
+        
+        if self.state == 'IDLE':
+            if goal is not None:
+                self.state = 'PLANNING'
+        
+        elif self.state == 'PLANNING':
+            # 更新代价地图
+            self.costmap.update_from_lidar(sensor_data['lidar'])
+            
+            # 规划路径
+            cmd = self.planner.plan(
+                sensor_data['pose'], goal, self.costmap
+            )
+            
+            # 检查是否到达
+            if self.is_goal_reached(sensor_data['pose'], goal):
+                self.state = 'ARRIVED'
+            elif self.is_obstacle_close(sensor_data):
+                self.state = 'AVOIDING'
+            else:
+                return cmd
+        
+        elif self.state == 'AVOIDING':
+            # 紧急避障
+            cmd = self.emergency_avoid(sensor_data)
+            if not self.is_obstacle_close(sensor_data):
+                self.state = 'PLANNING'
+            return cmd
+        
+        elif self.state == 'ARRIVED':
+            print("Goal reached!")
+            self.state = 'IDLE'
+            return [0, 0, 0]
+        
+        return [0, 0, 0]
+```
+
+## 参数调优
+
+| 参数 | 推荐值 | 说明 |
+|------|--------|------|
+| 地图分辨率 | 0.05m | 精度与计算量的平衡 |
+| 膨胀半径 | 0.3m | 大于机器人半径 |
+| 采样数 | 10×20 | 速度与精度的平衡 |
+| 预测步长 | 0.1s | 模拟时间步长 |
+| 预测步数 | 10 | 预测时间 = 1s |
+
+<Cards>
+  <Card title="RRT* 全局规划" href="#">
+    用于全局路径规划的最优快速随机树
+  </Card>
+  <Card title="A* 算法" href="#">
+    经典的网格路径搜索算法
+  </Card>
+  <Card title="TEB 局部规划" href="#">
+    时间弹性带，考虑运动学约束
+  </Card>
+</Cards>
+
+---
+
+> 📚 下一步: [楼梯攀爬](/docs/06-projects/stairs-climbing)

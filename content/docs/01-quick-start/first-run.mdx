@@ -1,0 +1,67 @@
+---
+title: 首次运行
+description: 编译代码、启动仿真，让机械狗迈出第一步
+---
+
+# 首次运行 ▶️
+
+完成环境搭建后，让我们启动仿真，看看大狗的第一动！
+
+## 启动仿真
+
+### 1. 进入项目目录
+
+```bash
+cd dagou-teach
+```
+
+### 2. 启动基础仿真
+
+```bash
+python simulation/standalone.py
+```
+
+如果一切正常，你将看到 PyBullet 窗口中显示一只四足机械狗模型。
+
+### 3. 运行基础控制脚本
+
+```bash
+python examples/basic_stand.py
+```
+
+机械狗应该会在仿真环境中站立并保持平衡。
+
+## 预期效果
+
+启动成功后，你应该能看到：
+
+- ✅ PyBullet 仿真窗口正常显示
+- ✅ 机械狗模型加载完成
+- ✅ 机械狗保持站立姿态
+- ✅ 终端输出实时状态信息
+
+## 下一步探索
+
+<Cards>
+  <Card title="基础动作" href="/docs/04-control/basic-gait">
+    学习让机械狗行走、转弯和坐下
+  </Card>
+  <Card title="传感器读取" href="/docs/03-software/sensors">
+    获取 IMU 和关节角度数据
+  </Card>
+  <Card title="硬件组装" href="/docs/02-hardware/assembly">
+    准备将仿真中的设计变为现实
+  </Card>
+</Cards>
+
+## 常见问题排查
+
+| 问题 | 解决方案 |
+|------|----------|
+| 窗口闪退 | 检查显卡驱动，尝试无头模式 `HEADLESS=1` |
+| 模型加载失败 | 确认 `assets/` 目录存在且完整 |
+| 控制无响应 | 检查控制频率设置，确保 ≥ 100Hz |
+
+---
+
+> 🎉 **恭喜！** 你已经成功运行了大狗仿真。接下来可以深入各个章节，探索更多功能。

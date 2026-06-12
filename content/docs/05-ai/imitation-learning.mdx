@@ -1,0 +1,188 @@
+---
+title: 模仿学习
+description: 通过模仿专家行为，让机器人快速掌握新技能
+---
+
+# 模仿学习 👥
+
+模仿学习（Imitation Learning）通过模仿专家演示来快速学习策略，避免了强化学习中漫长的探索过程。
+
+## 方法对比
+
+| 方法 | 原理 | 优点 | 缺点 |
+|------|------|------|------|
+| **行为克隆 (BC)** | 直接拟合专家动作 | 简单高效 | 累积误差 |
+| **DAgger** | 迭代收集专家数据 | 减少分布偏移 | 需要专家持续参与 |
+| **GAIL** | 对抗式模仿 | 无需显式奖励 | 训练不稳定 |
+
+## 行为克隆 (BC)
+
+### 数据收集
+
+```python
+def collect_expert_data(env, expert_policy, num_episodes=100):
+    """
+    收集专家演示数据
+    """
+    dataset = []
+    
+    for episode in range(num_episodes):
+        state = env.reset()
+        done = False
+        
+        while not done:
+            # 专家策略输出动作
+            action = expert_policy(state)
+            
+            # 记录 (s, a) 对
+            dataset.append({
+                'state': state.copy(),
+                'action': action.copy()
+            })
+            
+            state, _, done, _ = env.step(action)
+    
+    return dataset
+```
+
+### 训练
+
+```python
+import torch
+import torch.nn as nn
+
+class BehaviorCloningPolicy(nn.Module):
+    def __init__(self, state_dim, action_dim):
+        super().__init__()
+        self.network = nn.Sequential(
+            nn.Linear(state_dim, 256),
+            nn.ReLU(),
+            nn.Linear(256, 256),
+            nn.ReLU(),
+            nn.Linear(256, action_dim),
+            nn.Tanh()
+        )
+    
+    def forward(self, state):
+        return self.network(state)
+
+def train_bc(dataset, epochs=100):
+    policy = BehaviorCloningPolicy(state_dim=48, action_dim=12)
+    optimizer = torch.optim.Adam(policy.parameters(), lr=1e-3)
+    criterion = nn.MSELoss()
+    
+    for epoch in range(epochs):
+        total_loss = 0
+        
+        for batch in dataset:
+            states = torch.FloatTensor(batch['states'])
+            actions = torch.FloatTensor(batch['actions'])
+            
+            pred_actions = policy(states)
+            loss = criterion(pred_actions, actions)
+            
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+            
+            total_loss += loss.item()
+        
+        print(f"Epoch {epoch+1}, Loss: {total_loss/len(dataset):.4f}")
+    
+    return policy
+```
+
+## DAgger 算法
+
+DAgger（Dataset Aggregation）通过迭代收集专家数据来解决分布偏移问题。
+
+```python
+def dagger_training(env, expert_policy, iterations=10):
+    """
+    DAgger 训练流程
+    """
+    # 初始数据集
+    dataset = collect_expert_data(env, expert_policy)
+    policy = train_bc(dataset)
+    
+    for i in range(iterations):
+        # 使用当前策略运行
+        new_data = []
+        state = env.reset()
+        done = False
+        
+        while not done:
+            # 当前策略选择动作
+            action = policy(state)
+            
+            # 专家修正
+            expert_action = expert_policy(state)
+            new_data.append({
+                'state': state.copy(),
+                'action': expert_action.copy()  # 使用专家动作！
+            })
+            
+            state, _, done, _ = env.step(action)
+        
+        # 聚合数据
+        dataset.extend(new_data)
+        
+        # 重新训练
+        policy = train_bc(dataset)
+    
+    return policy
+```
+
+## 从人类视频中学习
+
+### 流程
+
+```
+人类演示视频
+    ↓
+姿态估计 (Pose Estimation)
+    ↓
+关键点提取
+    ↓
+逆运动学求解
+    ↓
+机器人关节轨迹
+    ↓
+策略学习
+```
+
+```python
+def human_video_to_robot_trajectory(video_path):
+    """
+    从人类行走视频提取机器人关节轨迹
+    """
+    # 1. 姿态估计
+    poses = estimate_human_pose(video_path)
+    
+    # 2. 关键点映射
+    robot_keypoints = map_to_robot_skeleton(poses)
+    
+    # 3. 逆运动学
+    joint_trajectories = []
+    for frame in robot_keypoints:
+        joint_angles = inverse_kinematics(frame)
+        joint_trajectories.append(joint_angles)
+    
+    return joint_trajectories
+```
+
+<Cards>
+  <Card title="MoCap 数据" href="#">
+    使用动作捕捉系统获取高精度专家数据
+  </Card>
+  <Card title="遥操作" href="#">
+    通过手柄或 VR 设备远程控制机器人收集数据
+  </Card>
+  <Card title="视频模仿" href="#">
+    从 YouTube 等视频平台学习人类动作
+  </Card>
+</Cards>
+
+---
+
+> 📚 下一步: [视觉感知](/docs/05-ai/vision-perception)

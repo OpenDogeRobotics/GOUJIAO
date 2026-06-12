@@ -1,0 +1,10 @@
+{
+  "title": "硬件篇",
+  "description": "机械结构、电机选型、传感器配置与电路设计",
+  "pages": [
+    "index",
+    "mechanical-design",
+    "actuators",
+    "sensors"
+  ]
+}

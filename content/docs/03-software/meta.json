@@ -1,0 +1,10 @@
+{
+  "title": "软件篇",
+  "description": "嵌入式软件架构、通信协议、ROS 集成与调试工具",
+  "pages": [
+    "index",
+    "architecture",
+    "communication",
+    "ros-integration"
+  ]
+}

@@ -1,0 +1,151 @@
+---
+title: 平衡控制
+description: 了解虚拟模型控制和模型预测控制等高级控制策略
+---
+
+# 平衡控制 ⚖️
+
+平衡控制是四足机器人稳定运动的关键，本章介绍从基础到高级的控制方法。
+
+## 虚拟模型控制 (VMC)
+
+虚拟模型控制通过模拟虚拟弹簧和阻尼器来生成控制力。
+
+### 原理
+
+将机器人身体视为一个质点，通过虚拟力控制其运动：
+
+```
+F = Kp · (p_ref - p_cur) + Kd · (ṗ_ref - ṗ_cur)
+```
+
+其中 `p_ref` 是目标位置，`p_cur` 是当前位置。
+
+### 实现
+
+```python
+class VirtualModelControl:
+    def __init__(self, kp=1000, kd=100):
+        self.kp = kp  # 位置刚度
+        self.kd = kd  # 速度阻尼
+    
+    def compute_force(self, target_pos, actual_pos, target_vel, actual_vel):
+        """
+        计算虚拟力
+        """
+        pos_error = target_pos - actual_pos
+        vel_error = target_vel - actual_vel
+        
+        force = self.kp * pos_error + self.kd * vel_error
+        return force
+    
+    def distribute_to_legs(self, force, moment, leg_positions):
+        """
+        将力和力矩分配到支撑腿
+        """
+        # 简化的力分配（实际需要考虑摩擦锥约束）
+        n_legs = len(leg_positions)
+        leg_forces = force / n_legs
+        
+        return [leg_forces for _ in range(n_legs)]
+```
+
+## 模型预测控制 (MPC)
+
+MPC 通过优化未来一段时间内的控制输入来实现最优控制。
+
+### 优化问题
+
+```
+min Σ‖xk - xref‖²Q + ‖uk‖²R
+```
+
+约束条件：
+- 动力学约束：xk+1 = A·xk + B·uk
+- 摩擦锥约束：‖fxy‖ ≤ μ·fz
+- 力矩限制：τ_min ≤ τ ≤ τ_max
+
+### 简化 MPC 实现
+
+```python
+import numpy as np
+from scipy.optimize import minimize
+
+class SimpleMPC:
+    def __init__(self, horizon=10, dt=0.01):
+        self.horizon = horizon
+        self.dt = dt
+        
+        # 权重矩阵
+        self.Q = np.diag([100, 100, 100, 10, 10, 10])  # 状态权重
+        self.R = np.diag([0.01] * 12)  # 控制权重
+    
+    def optimize(self, x0, x_ref, contact_states):
+        """
+        MPC 优化
+        参数:
+            x0: 当前状态 [position, velocity, orientation, angular_vel]
+            x_ref: 参考状态
+            contact_states: 各腿接触状态
+        """
+        n_controls = 12  # 4条腿 × 3维力
+        
+        def cost(u):
+            x = x0.copy()
+            total_cost = 0
+            
+            for i in range(self.horizon):
+                # 计算单步成本
+                state_error = x - x_ref
+                control_cost = u[i*n_controls:(i+1)*n_controls]
+                
+                total_cost += state_error.T @ self.Q @ state_error
+                total_cost += control_cost.T @ self.R @ control_cost
+                
+                # 状态更新（简化模型）
+                x = self.dynamics(x, control_cost, contact_states)
+            
+            return total_cost
+        
+        # 初始猜测
+        u0 = np.zeros(n_controls * self.horizon)
+        
+        # 优化
+        result = minimize(cost, u0, method='SLSQP')
+        
+        return result.x[:n_controls]  # 返回第一个控制输入
+```
+
+## 全身控制 (WBC)
+
+全身控制处理多任务优先级问题：
+
+```
+优先级 1: 平衡任务 (CoM 位置/姿态)
+优先级 2: 足端跟踪任务
+优先级 3: 关节力矩最小化
+```
+
+## 控制方法对比
+
+| 方法 | 优点 | 缺点 | 适用场景 |
+|------|------|------|----------|
+| VMC | 简单直观 | 参数调谐困难 | 基础平衡 |
+| MPC | 最优控制 | 计算量大 | 动态运动 |
+| WBC | 多任务处理 | 实现复杂 | 复杂动作 |
+
+<Cards>
+  <Card title="PD 控制" href="#">
+    最基础的反馈控制，适合入门
+  </Card>
+  <Card title="VMC" href="#">
+    虚拟弹簧模型，直观易懂
+  </Card>
+  <Card title="MPC" href="#">
+    预测优化，性能最优
+  </Card>
+</Cards>
+
+---
+
+> 📚 下一步: [AI 与具身智能](/docs/05-ai)

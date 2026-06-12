@@ -1,0 +1,197 @@
+---
+title: 强化学习
+description: 学习如何使用强化学习训练机器人行走、避障和完成复杂任务
+---
+
+# 强化学习 🎯
+
+强化学习（Reinforcement Learning）是让机器人通过试错学习最优行为的强大工具。
+
+## 基础概念
+
+### MDP 框架
+
+强化学习基于马尔可夫决策过程（MDP）：
+
+```
+M = (S, A, P, R, γ)
+```
+
+- S: 状态空间
+- A: 动作空间
+- P: 转移概率
+- R: 奖励函数
+- γ: 折扣因子
+
+### 四足机器人 RL 要素
+
+```python
+# 状态空间 (State Space)
+state = {
+    'base_angular_velocity': 3D,      # 机身角速度
+    'base_orientation': 4D,            # 机身姿态 (四元数)
+    'joint_positions': 12D,          # 关节位置
+    'joint_velocities': 12D,          # 关节速度
+    'previous_actions': 12D,         # 上一步动作
+    'command': 3D                      # 目标速度指令
+}
+
+# 动作空间 (Action Space)
+action = {
+    'joint_target_positions': 12D     # 目标关节位置
+}
+```
+
+## 奖励函数设计
+
+### 基础奖励项
+
+```python
+def compute_reward(state, action, next_state):
+    reward = 0.0
+    
+    # 跟踪速度指令
+    velocity_error = np.linalg.norm(
+        state['base_linear_velocity'] - state['command']
+    )
+    reward += -1.0 * velocity_error
+    
+    # 保持直立
+    orientation_penalty = (1 - state['base_orientation'][3])**2
+    reward += -0.5 * orientation_penalty
+    
+    # 关节力矩惩罚（节能）
+    torque_penalty = np.sum(action**2)
+    reward += -0.001 * torque_penalty
+    
+    # 足部打滑惩罚
+    slip_penalty = np.sum(state['foot_slip_velocities']**2)
+    reward += -0.5 * slip_penalty
+    
+    # 存活奖励
+    reward += 1.0
+    
+    return reward
+```
+
+## PPO 算法实现
+
+Proximal Policy Optimization (PPO) 是目前最常用的 RL 算法之一。
+
+```python
+import torch
+import torch.nn as nn
+import torch.optim as optim
+
+class ActorCritic(nn.Module):
+    def __init__(self, state_dim, action_dim):
+        super().__init__()
+        
+        # 共享特征提取
+        self.shared = nn.Sequential(
+            nn.Linear(state_dim, 256),
+            nn.ReLU(),
+            nn.Linear(256, 256),
+            nn.ReLU()
+        )
+        
+        # 策略网络 (Actor)
+        self.actor = nn.Sequential(
+            nn.Linear(256, 256),
+            nn.ReLU(),
+            nn.Linear(256, action_dim),
+            nn.Tanh()  # 输出 [-1, 1]
+        )
+        
+        # 价值网络 (Critic)
+        self.critic = nn.Sequential(
+            nn.Linear(256, 256),
+            nn.ReLU(),
+            nn.Linear(256, 1)
+        )
+    
+    def forward(self, state):
+        features = self.shared(state)
+        action_mean = self.actor(features)
+        value = self.critic(features)
+        return action_mean, value
+
+class PPOAgent:
+    def __init__(self, state_dim, action_dim):
+        self.policy = ActorCritic(state_dim, action_dim)
+        self.optimizer = optim.Adam(self.policy.parameters(), lr=3e-4)
+        
+        self.clip_epsilon = 0.2
+        self.value_loss_coef = 0.5
+        self.entropy_coef = 0.01
+    
+    def compute_ppo_loss(self, states, actions, old_log_probs, 
+                         advantages, returns):
+        action_means, values = self.policy(states)
+        
+        # 计算新策略的对数概率
+        dist = torch.distributions.Normal(action_means, 0.1)
+        log_probs = dist.log_prob(actions).sum(dim=-1)
+        
+        # PPO 裁剪目标
+        ratio = torch.exp(log_probs - old_log_probs)
+        surr1 = ratio * advantages
+        surr2 = torch.clamp(ratio, 1 - self.clip_epsilon, 
+                            1 + self.clip_epsilon) * advantages
+        policy_loss = -torch.min(surr1, surr2).mean()
+        
+        # 价值损失
+        value_loss = nn.MSELoss()(values.squeeze(), returns)
+        
+        # 熵奖励（鼓励探索）
+        entropy = dist.entropy().mean()
+        
+        total_loss = (policy_loss + 
+                     self.value_loss_coef * value_loss - 
+                     self.entropy_coef * entropy)
+        
+        return total_loss
+```
+
+## 仿真到现实 (Sim-to-Real)
+
+### 域随机化
+
+```python
+def domain_randomization(env):
+    """在训练时随机化环境参数"""
+    env.set_mass(random.uniform(0.8, 1.2) * base_mass)
+    env.set_friction(random.uniform(0.5, 1.5) * base_friction)
+    env.set_motor_strength(random.uniform(0.9, 1.1) * base_strength)
+    env.set_ground_texture(random.choice(textures))
+    return env
+```
+
+### 课程学习
+
+```python
+def curriculum_learning(episode):
+    """逐渐增加任务难度"""
+    if episode < 100:
+        return {'max_speed': 0.5, 'terrain': 'flat'}
+    elif episode < 500:
+        return {'max_speed': 1.0, 'terrain': 'rough'}
+    else:
+        return {'max_speed': 2.0, 'terrain': 'obstacles'}
+```
+
+<Cards>
+  <Card title="Isaac Sim" href="#">
+    NVIDIA 的高性能仿真平台，适合大规模 RL 训练
+  </Card>
+  <Card title="PyBullet" href="#">
+    轻量级仿真器，适合快速原型验证
+  </Card>
+  <Card title="MuJoCo" href="#">
+    高精度物理仿真，适合研究
+  </Card>
+</Cards>
+
+---
+
+> 📚 下一步: [模仿学习](/docs/05-ai/imitation-learning)

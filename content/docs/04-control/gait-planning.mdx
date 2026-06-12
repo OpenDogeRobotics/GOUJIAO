@@ -1,0 +1,122 @@
+---
+title: 步态规划
+description: 掌握 trot、walk、pace 等经典步态的生成方法
+---
+
+# 步态规划 🚶
+
+步态规划是四足机器人行走控制的核心，决定了机器人如何协调四条腿的运动。
+
+## 步态类型
+
+### 常见步态对比
+
+| 步态 | 支撑腿数 | 占空比 | 速度 | 稳定性 |
+|------|----------|--------|------|--------|
+| **Walk** | 3 | 0.75 | 慢 | 高 |
+| **Trot** | 2 | 0.5 | 中 | 中 |
+| **Pace** | 2 | 0.5 | 中 | 低 |
+| **Bound** | 2 | 0.5 | 快 | 低 |
+| **Gallop** | 1-2 | 0.3 | 最快 | 低 |
+
+### Trot 步态
+
+Trot 是最常用的步态，对角腿同步运动：
+
+```
+时间 →
+
+前左:  ═══════╗  摆动  ╔═══════  支撑
+前右:  摆动  ╔═══════╗  摆动  ╔══
+后左:  摆动  ╔═══════╗  摆动  ╔══
+后右:  ═══════╗  摆动  ╔═══════  支撑
+
+      0    T/4   T/2   3T/4   T
+```
+
+## 足端轨迹
+
+### 摆线轨迹
+
+摆动相使用摆线（cycloid）生成平滑轨迹：
+
+```
+x(t) = S * (t/Ts - sin(2πt/Ts)/(2π))
+z(t) = H * (1 - cos(2πt/Ts)) / 2
+```
+
+其中：
+- S = 步长
+- H = 抬腿高度
+- Ts = 摆动相周期
+
+### Python 实现
+
+```python
+import numpy as np
+
+def cycloid_trajectory(t, T_sw, S=0.1, H=0.05):
+    """
+    生成摆线足端轨迹
+    参数:
+        t: 当前时间（在摆动相内）
+        T_sw: 摆动相周期
+        S: 步长
+        H: 抬腿高度
+    返回:
+        (x, z): 足端位置
+    """
+    ratio = t / T_sw
+    x = S * (ratio - np.sin(2 * np.pi * ratio) / (2 * np.pi))
+    z = H * (1 - np.cos(2 * np.pi * ratio)) / 2
+    return x, z
+```
+
+## 步态状态机
+
+```python
+class GaitStateMachine:
+    def __init__(self, gait_type='trot', T=0.5):
+        self.gait_type = gait_type
+        self.T = T  # 步态周期
+        self.phase = 0.0  # 当前相位 [0, 1)
+        
+        # Trot 步态相位偏移
+        self.phase_offsets = {
+            'FR': 0.0,    # 前右
+            'FL': 0.5,    # 前左
+            'RR': 0.5,    # 后右
+            'RL': 0.0     # 后左
+        }
+    
+    def get_leg_state(self, leg_name):
+        """获取单腿状态（支撑/摆动）"""
+        leg_phase = (self.phase + self.phase_offsets[leg_name]) % 1.0
+        
+        if self.gait_type == 'trot':
+            return 'swing' if leg_phase < 0.5 else 'stance'
+        elif self.gait_type == 'walk':
+            return 'swing' if leg_phase < 0.25 else 'stance'
+        
+    def update(self, dt):
+        """更新步态相位"""
+        self.phase = (self.phase + dt / self.T) % 1.0
+```
+
+## 步态切换
+
+<Cards>
+  <Card title="Walk → Trot" href="#">
+    从静态稳定步态过渡到动态步态
+  </Card>
+  <Card title="Trot → Stand" href="#">
+    从运动状态过渡到站立姿态
+  </Card>
+  <Card title="转向控制" href="#">
+    通过调整步长和相位差实现转向
+  </Card>
+</Cards>
+
+---
+
+> 📚 下一步: [平衡控制](/docs/04-control/balance-control)

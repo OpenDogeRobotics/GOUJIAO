@@ -1,0 +1,10 @@
+{
+  "title": "AI 与具身智能",
+  "description": "强化学习、模仿学习、视觉感知与大模型在机器人上的应用",
+  "pages": [
+    "index",
+    "reinforcement-learning",
+    "imitation-learning",
+    "vision-perception"
+  ]
+}

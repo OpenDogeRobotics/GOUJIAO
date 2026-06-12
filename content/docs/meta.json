@@ -1,0 +1,15 @@
+{
+  "title": "大狗教程",
+  "description": "具身四足机械狗完整中文教程",
+  "root": true,
+  "pages": [
+    "index",
+    "---",
+    "01-quick-start",
+    "02-hardware",
+    "03-software",
+    "04-control",
+    "05-ai",
+    "06-projects"
+  ]
+}

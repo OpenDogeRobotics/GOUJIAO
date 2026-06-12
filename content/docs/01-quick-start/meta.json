@@ -1,0 +1,10 @@
+{
+  "title": "快速入门",
+  "description": "快速了解大狗项目并搭建开发环境",
+  "pages": [
+    "index",
+    "project-overview",
+    "environment-setup",
+    "first-run"
+  ]
+}
