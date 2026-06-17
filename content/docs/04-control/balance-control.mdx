@@ -1,151 +1,1016 @@
 ---
-title: 平衡控制
-description: 了解虚拟模型控制和模型预测控制等高级控制策略
+title: 平衡控制与状态估计
+description: ZMP、SLIP 模型、IMU+关节编码器 EKF 融合、质心控制
 ---
 
-# 平衡控制 ⚖️
+# 平衡控制与状态估计 ⚖️
 
-平衡控制是四足机器人稳定运动的关键，本章介绍从基础到高级的控制方法。
+## 这一章在干嘛
 
-## 虚拟模型控制 (VMC)
+上一章你学了步态规划——"脚应该往哪里踩"。这一章解决"狗子怎么不倒"——**平衡控制**。
 
-虚拟模型控制通过模拟虚拟弹簧和阻尼器来生成控制力。
+读完这一章你应该得到：
 
-### 原理
+1. **理解 ZMP（零力矩点）和稳定性判据**
+2. **掌握 SLIP（弹簧负载倒立摆）模型**——简化的平衡模型
+3. **会用 EKF 融合 IMU + 关节编码器**——估计 base 位姿
+4. **理解质心控制和姿态控制**——让狗子"稳如老狗"
 
-将机器人身体视为一个质点，通过虚拟力控制其运动：
+---
 
+## 4.3.1 为什么平衡控制是核心
+
+**四足机器人 80% 的故障都是"摔倒"**——不是硬件坏，是控制算法不够好。
+
+**平衡的本质**：
+
+- **稳定的多边形**——4 个（或 3 个）落足点形成的凸包
+- **质心投影**——机器人质心在地面上的垂直投影
+- **零力矩点（ZMP）**——地面反作用力的等效作用点
+- **稳定条件**——ZMP 必须落在支撑多边形内
+
+---
+
+## 4.3.2 支撑多边形
+
+**支撑多边形**（Support Polygon）由所有着地腿的足端位置形成的凸包决定。
+
+### 不同步态的支撑多边形
+
+**4 条腿都着地**（Walk 步态静止时）：
 ```
-F = Kp · (p_ref - p_cur) + Kd · (ṗ_ref - ṗ_cur)
+        FL ●─────────────● FR
+           │             │
+           │  base_link  │
+           │     ● CoM   │
+           │             │
+        RL ●─────────────● RR
 ```
 
-其中 `p_ref` 是目标位置，`p_cur` 是当前位置。
+支撑多边形 = 整个矩形
 
-### 实现
+**3 条腿着地**（Trot 步态，FL+RR 着地，FR+RL 摆动）：
+```
+            FL ●         ● FR (摆动)
+               │         │
+               │   base  │
+               │         │
+            RL ●         ● RR (摆动)
+```
+
+支撑多边形 = FL-RR 连线形成的三角形
+
+**2 条腿着地**（Bound 步态，FL+FR 着地，RL+RR 摆动）：
+```
+            FL ●─────────● FR
+                       │
+                       │ base
+                       │
+            RL ●         ● RR
+            (摆动)    (摆动)
+```
+
+支撑多边形 = FL-FR 线段（退化为线段，理论上不稳定）
+
+**结论**：至少 3 条腿着地才能保证静态稳定。Trot 和 Walk 满足，Pace 和 Bound 理论上不稳定但动态平衡可以工作。
+
+---
+
+## 4.3.3 ZMP（零力矩点）
+
+**ZMP**（Zero Moment Point）是地面对机器人反作用力的"等效作用点"——如果 ZMP 落在支撑多边形内，机器人就不会倒。
+
+### ZMP 的定义
+
+对于四足机器人：
+
+$$
+p_{'{'}ZMP{'}'} = \frac{'{'}\sum_{'{'}i=1{'}'}^{'{'}n{'}'} f_i \cdot p_i + (m \cdot g \cdot p_{'{'}CoM{'}'}){'}'}{'{'}\sum_{'{'}i=1{'}'}^{'{'}n{'}'} f_i{'}'}
+$$
+
+其中：
+
+- $f_i$：第 i 条着地腿的地面反作用力
+- $p_i$：第 i 条腿的足端位置
+- $m$：机器人总质量
+- $g$：重力加速度
+- $p_{'{'}CoM{'}'}$：质心位置
+
+### 稳定性判据
+
+**稳定条件**：ZMP 必须落在支撑多边形内
 
 ```python
-class VirtualModelControl:
-    def __init__(self, kp=1000, kd=100):
-        self.kp = kp  # 位置刚度
-        self.kd = kd  # 速度阻尼
+def is_stable(zmp, support_polygon):
+    """
+    检查 ZMP 是否在支撑多边形内
     
-    def compute_force(self, target_pos, actual_pos, target_vel, actual_vel):
-        """
-        计算虚拟力
-        """
-        pos_error = target_pos - actual_pos
-        vel_error = target_vel - actual_vel
-        
-        force = self.kp * pos_error + self.kd * vel_error
-        return force
-    
-    def distribute_to_legs(self, force, moment, leg_positions):
-        """
-        将力和力矩分配到支撑腿
-        """
-        # 简化的力分配（实际需要考虑摩擦锥约束）
-        n_legs = len(leg_positions)
-        leg_forces = force / n_legs
-        
-        return [leg_forces for _ in range(n_legs)]
+    参数:
+        zmp: (x, y) 零力矩点
+        support_polygon: [(x1, y1), (x2, y2), ...] 凸包顶点
+    """
+    n = len(support_polygon)
+    for i in range(n):
+        # 边
+        p1 = support_polygon[i]
+        p2 = support_polygon[(i+1) % n]
+        # 法向量（指向多边形外）
+        edge = (p2[0] - p1[0], p2[1] - p1[1])
+        normal = (-edge[1], edge[0])  # 旋转 90°
+        # 检查 ZMP 是否在边的内侧
+        dot = (zmp[0] - p1[0]) * normal[0] + (zmp[1] - p1[1]) * normal[1]
+        if dot > 0:
+            return False  # 在多边形外
+    return True  # 在多边形内
+
+# 示例：三角形支撑多边形
+polygon = [(0.0, 0.15), (0.18, -0.10), (-0.18, -0.10)]
+print(is_stable((0.0, 0.0), polygon))  # True
+print(is_stable((0.5, 0.0), polygon))  # False
 ```
 
-## 模型预测控制 (MPC)
+### ZMP 在 OpenDoge 中的应用
 
-MPC 通过优化未来一段时间内的控制输入来实现最优控制。
-
-### 优化问题
-
-```
-min Σ‖xk - xref‖²Q + ‖uk‖²R
-```
-
-约束条件：
-- 动力学约束：xk+1 = A·xk + B·uk
-- 摩擦锥约束：‖fxy‖ ≤ μ·fz
-- 力矩限制：τ_min ≤ τ ≤ τ_max
-
-### 简化 MPC 实现
+**ZMP 的局限**：实际计算 ZMP 需要知道每条腿的地面反作用力，这要求有力传感器。**OpenDoge V1.0 没有足底力传感器**——所以用近似方法：
 
 ```python
-import numpy as np
-from scipy.optimize import minimize
+def approximate_zmp(coz_position, foot_positions, foot_contacts):
+    """
+    简化 ZMP 计算（假设力均匀分布）
+    
+    参数:
+        coz_position: 质心位置 (x, y, z)
+        foot_positions: 4 个足端位置 (4, 3)
+        foot_contacts: 4 个接触状态 (4,) True/False
+    """
+    total_force = 0
+    weighted_pos = np.zeros(2)  # x, y
+    
+    for i in range(4):
+        if foot_contacts[i]:
+            # 假设每条着地腿承受 1/4 体重
+            f = 1.0  # 归一化
+            total_force += f
+            weighted_pos += f * foot_positions[i, :2]
+    
+    if total_force > 0:
+        zmp = weighted_pos / total_force
+    else:
+        zmp = coz_position[:2]  # 默认在质心
+    
+    return zmp
+```
 
-class SimpleMPC:
-    def __init__(self, horizon=10, dt=0.01):
-        self.horizon = horizon
+**真正的 ZMP 控制**是 OpenDoge V2.0 的方向。
+
+---
+
+## 4.3.4 SLIP 模型
+
+**SLIP**（Spring Loaded Inverted Pendulum，弹簧负载倒立摆）是平衡控制的经典简化模型。
+
+### 模型结构
+
+```
+         ● CoM
+        ╱│╲
+       ╱ │ ╲  ← 虚拟弹簧（腿）
+      ╱  │  ╲
+     ╱   │   ╲
+    ●───────────  ← 地面（足端）
+```
+
+**假设**：
+
+1. 质心是质点
+2. 腿是无质量弹簧
+3. 弹簧只在压缩方向有刚度
+
+### 动力学方程
+
+$$
+m \ddot{'{'}x{'}'}_{'{'}CoM{'}'} = -k (L_0 - L) \sin\theta + f_{'{'}ext,x{'}'}
+$$
+
+$$
+m \ddot{'{'}z{'}'}_{'{'}CoM{'}'} = -k (L_0 - L) \cos\theta + f_{'{'}ext,z{'}'}
+$$
+
+$$
+L = \sqrt{'{'}x_{'{'}CoM{'}'}^2 + z_{'{'}CoM{'}'}^2{'}'}
+$$
+
+$$
+\theta = \arctan2(x_{'{'}CoM{'}'}, z_{'{'}CoM{'}'})
+$$
+
+其中 $L_0$ 是腿的自然长度，$k$ 是弹簧刚度，$L$ 是当前腿长。
+
+### SLIP 的控制输入
+
+**控制"虚拟腿"的长度**和**倾角**：
+
+- **水平方向**：通过调整 leg angle 控制
+- **垂直方向**：通过调整 leg length 控制
+
+```python
+class SLIPController:
+    """简化的 SLIP 控制器"""
+    
+    def __init__(self, mass=4.5, gravity=9.81, leg_length=0.20):
+        self.m = mass
+        self.g = gravity
+        self.L_nominal = leg_length  # 名义腿长
+        self.k = 2000  # 弹簧刚度（可调）
+    
+    def compute_leg_force(self, coz_x, coz_z, coz_vel_x, coz_vel_z):
+        """
+        计算需要的虚拟腿力
+        
+        参数:
+            coz_x, coz_z: 质心位置
+            coz_vel_x, coz_vel_z: 质心速度
+        """
+        # 当前腿长
+        L = np.sqrt(coz_x**2 + coz_z**2)
+        
+        # 弹簧形变
+        delta_L = self.L_nominal - L
+        
+        # 弹簧力
+        F_spring = self.k * delta_L
+        
+        # 倾角
+        theta = np.arctan2(coz_x, coz_z)
+        
+        # 力的分量
+        F_x = F_spring * np.sin(theta) - self.m * self.g * np.sin(theta)
+        F_z = F_spring * np.cos(theta) - self.m * self.g * np.cos(theta)
+        
+        return F_x, F_z
+```
+
+### SLIP 的两种控制策略
+
+**1. 高度控制（Vertical Control）**
+
+保持质心高度恒定：
+
+```python
+def height_control(coz_z, coz_vel_z, target_height=0.20):
+    """
+    高度控制：调整腿长保持质心高度
+    """
+    height_error = target_height - coz_z
+    vel_error = 0 - coz_vel_z
+    
+    # PD 控制
+    leg_length = 0.20 - 0.5 * height_error - 0.1 * vel_error
+    
+    return leg_length
+```
+
+**2. 姿态控制（Attitude Control）**
+
+保持躯干姿态：
+
+```python
+def attitude_control(roll, pitch, roll_vel, pitch_vel):
+    """
+    姿态控制：调整腿长差来产生恢复力矩
+    """
+    # 计算每条腿需要调整的腿长
+    # 腿长差 = 姿态偏差 × 半宽
+    half_width = 0.10
+    half_length = 0.18
+    
+    roll_correction = (roll * 0.5 + roll_vel * 0.1) * half_width
+    pitch_correction = (pitch * 0.5 + pitch_vel * 0.1) * half_length
+    
+    return roll_correction, pitch_correction
+```
+
+### SLIP 在 OpenDoge 中的应用
+
+**OpenDoge V1.0 不直接用 SLIP**，但 SLIP 思想体现在：
+
+- **训练奖励函数**——鼓励"质心稳定 + 躯干水平"
+- **简化模型**——legged_gym 用简化物理模型
+- **MPC 控制器**——OpenDoge V2.0 可能加
+
+---
+
+## 4.3.5 状态估计：为什么需要
+
+**关键问题**：控制算法需要知道"机器狗现在是什么姿态"，但传感器数据不完美。
+
+| 传感器 | 提供信息 | 局限 |
+|--------|---------|------|
+| IMU | 加速度、角速度 | 漂移、噪声 |
+| 关节编码器 | 关节角度 | 只能算正运动学（不直接给 base 姿态）|
+
+**单独使用任一传感器都不够**：
+
+- IMU 积分 → 姿态，**累积漂移**（几秒就偏几度）
+- 关节编码器 → 正运动学 → base 位置，**精度取决于标定和地面接触**
+
+**解决**：**传感器融合**（Sensor Fusion）——用滤波器把两个传感器数据结合。
+
+---
+
+## 4.3.6 EKF（扩展卡尔曼滤波）状态估计
+
+**EKF** 是工业上最常用的状态估计方法。
+
+### 状态向量
+
+OpenDoge 的状态向量（19 维）：
+
+$$
+x = 
+\begin{'{'}bmatrix{'}'}
+p_{'{'}base{'}'} \\ q_{'{'}base{'}'} \\ v_{'{'}base{'}'} \\ \omega_{'{'}base{'}'} \\ \theta_{'{'}joint{'}'}
+\end{'{'}bmatrix{'}'}
+$$
+
+- $p_{'{'}base{'}'}$（3）：base 位置
+- $q_{'{'}base{'}'}$（4）：base 姿态四元数
+- $v_{'{'}base{'}'}$（3）：base 线速度
+- $\omega_{'{'}base{'}'}$（3）：base 角速度
+- $\theta_{'{'}joint{'}'}$（12）：12 个关节角度（已知，不需要估计）
+
+总维度 = 3 + 4 + 3 + 3 = 13 维（关节角度已知，13 维足够）
+
+### 状态转移模型
+
+**预测步骤**：基于 IMU 测量更新状态
+
+```python
+def predict_state(state, imu_measurement, dt):
+    """
+    EKF 预测步骤
+    
+    参数:
+        state: 上一时刻状态 [p, q, v, omega] (13 维)
+        imu_measurement: [ax, ay, az, gx, gy, gz] (6 维)
+        dt: 时间步长
+    """
+    p = state[:3]
+    q = state[3:7]  # 四元数 [w, x, y, z]
+    v = state[7:10]
+    omega = state[10:13]
+    
+    ax, ay, az, gx, gy, gz = imu_measurement
+    
+    # 1. 更新位置（积分速度）
+    p_new = p + v * dt + 0.5 * np.array([ax, ay, az]) * dt**2
+    
+    # 2. 更新速度
+    v_new = v + np.array([ax, ay, az]) * dt
+    
+    # 3. 更新姿态四元数（积分角速度）
+    # dq = 0.5 * omega_quat * q
+    omega_quat = np.array([0, gx, gy, gz])
+    dq = 0.5 * quat_multiply(omega_quat, q)
+    q_new = q + dq * dt
+    q_new = q_new / np.linalg.norm(q_new)  # 归一化
+    
+    # 4. 更新角速度（直接用 IMU 测量）
+    omega_new = np.array([gx, gy, gz])
+    
+    return np.concatenate([p_new, q_new, v_new, omega_new])
+```
+
+### 观测模型
+
+**更新步骤**：基于关节编码器（正运动学）修正状态
+
+```python
+def update_state(state, joint_angles, joint_kinematics_func, R):
+    """
+    EKF 更新步骤
+    
+    参数:
+        state: 预测状态
+        joint_angles: 12 个关节角度
+        joint_kinematics_func: 正运动学函数，base + 关节角 → 足端位置
+        R: 观测噪声协方差
+    """
+    # 1. 预测的足端位置（base 坐标系下）
+    p = state[:3]
+    q = state[3:7]
+    foot_positions_predicted = joint_kinematics_func(p, q, joint_angles)
+    
+    # 2. 假设足端在世界坐标系下不动（接触地面）
+    # 这里需要 base 状态 → 足端在 world 系的位姿
+    foot_positions_world_predicted = transform_to_world(
+        foot_positions_predicted, p, q
+    )
+    
+    # 3. 观测：关节角已知，base 位置 = 足端位置 - 正运动学偏移
+    # 简化：直接用正运动学反解
+    base_pos_observed = solve_for_base(joint_angles, foot_positions_world_predicted)
+    
+    # 4. 卡尔曼增益
+    H = compute_observation_jacobian(state)
+    K = P @ H.T @ np.linalg.inv(H @ P @ H.T + R)
+    
+    # 5. 状态更新
+    innovation = base_pos_observed - foot_positions_world_predicted
+    state_new = state + K @ innovation
+    
+    # 6. 协方差更新
+    P_new = (np.eye(13) - K @ H) @ P
+    
+    return state_new, P_new
+```
+
+### 完整的 EKF 实现
+
+```python
+class StateEstimatorEKF:
+    """EKF 状态估计器（IMU + 关节编码器融合）"""
+    
+    def __init__(self, dt=0.002):
         self.dt = dt
         
-        # 权重矩阵
-        self.Q = np.diag([100, 100, 100, 10, 10, 10])  # 状态权重
-        self.R = np.diag([0.01] * 12)  # 控制权重
+        # 状态
+        self.state = np.zeros(13)  # [p, q, v, omega]
+        self.state[3] = 1.0  # 四元数 w = 1
+        
+        # 协方差
+        self.P = np.eye(13) * 0.1
+        
+        # 过程噪声
+        self.Q = np.eye(13) * 0.01
+        
+        # 观测噪声
+        self.R = np.eye(3) * 0.001  # 假设位置观测
     
-    def optimize(self, x0, x_ref, contact_states):
+    def predict(self, imu_measurement):
+        """预测步骤（用 IMU 数据）"""
+        self.state = predict_state(self.state, imu_measurement, self.dt)
+        
+        # 协方差预测
+        F = compute_state_jacobian(self.state, imu_measurement, self.dt)
+        self.P = F @ self.P @ F.T + self.Q
+    
+    def update(self, joint_angles, base_height_observation):
         """
-        MPC 优化
-        参数:
-            x0: 当前状态 [position, velocity, orientation, angular_vel]
-            x_ref: 参考状态
-            contact_states: 各腿接触状态
+        更新步骤（用足底高度作为观测）
+        
+        假设：足底接触地面时高度为 0
         """
-        n_controls = 12  # 4条腿 × 3维力
+        # 预测的 base 高度（基于正运动学）
+        base_height_predicted = compute_base_height(joint_angles, self.state)
         
-        def cost(u):
-            x = x0.copy()
-            total_cost = 0
-            
-            for i in range(self.horizon):
-                # 计算单步成本
-                state_error = x - x_ref
-                control_cost = u[i*n_controls:(i+1)*n_controls]
-                
-                total_cost += state_error.T @ self.Q @ state_error
-                total_cost += control_cost.T @ self.R @ control_cost
-                
-                # 状态更新（简化模型）
-                x = self.dynamics(x, control_cost, contact_states)
-            
-            return total_cost
+        # 创新
+        innovation = base_height_observation - base_height_predicted
         
-        # 初始猜测
-        u0 = np.zeros(n_controls * self.horizon)
+        # 卡尔曼增益（简化：只更新 z 位置）
+        H = np.zeros((1, 13))
+        H[0, 2] = 1  # 对 z 位置的偏导
+        S = H @ self.P @ H.T + self.R[0, 0]
+        K = self.P @ H.T / S
         
-        # 优化
-        result = minimize(cost, u0, method='SLSQP')
+        # 状态更新
+        self.state = self.state + K.flatten() * innovation
         
-        return result.x[:n_controls]  # 返回第一个控制输入
+        # 协方差更新
+        self.P = (np.eye(13) - np.outer(K, H)) @ self.P
+    
+    def get_state(self):
+        return {
+            'position': self.state[:3],
+            'orientation': self.state[3:7],
+            'velocity': self.state[7:10],
+            'angular_velocity': self.state[10:13]
+        }
 ```
 
-## 全身控制 (WBC)
+### EKF 的局限
 
-全身控制处理多任务优先级问题：
+- **线性化误差**——EKF 只在状态附近线性化，对强非线性系统会发散
+- **计算量**——每次更新需要矩阵求逆，13 维状态 × 1000 Hz 约 100μs/次
+- **调参难**——过程噪声 Q 和观测噪声 R 需要仔细调
 
-```
-优先级 1: 平衡任务 (CoM 位置/姿态)
-优先级 2: 足端跟踪任务
-优先级 3: 关节力矩最小化
-```
-
-## 控制方法对比
-
-| 方法 | 优点 | 缺点 | 适用场景 |
-|------|------|------|----------|
-| VMC | 简单直观 | 参数调谐困难 | 基础平衡 |
-| MPC | 最优控制 | 计算量大 | 动态运动 |
-| WBC | 多任务处理 | 实现复杂 | 复杂动作 |
-
-<Cards>
-  <Card title="PD 控制" href="#">
-    最基础的反馈控制，适合入门
-  </Card>
-  <Card title="VMC" href="#">
-    虚拟弹簧模型，直观易懂
-  </Card>
-  <Card title="MPC" href="#">
-    预测优化，性能最优
-  </Card>
-</Cards>
+**进阶**：用 **UKF**（Unscented Kalman Filter）处理强非线性；用 **ESKF**（Error State Kalman Filter）解决四元数的奇异性。
 
 ---
 
-> 📚 下一步: [AI 与具身智能](/docs/05-ai)
+## 4.3.7 质心控制：让狗子"稳如老狗"
+
+**质心控制**（Center of Mass Control）的目标是保持质心在支撑多边形内 + 维持躯干姿态。
+
+### 简化的质心控制
+
+```python
+class COMController:
+    """质心控制器"""
+    
+    def __init__(self, mass=4.5, gravity=9.81):
+        self.m = mass
+        self.g = gravity
+        self.integral_error = np.zeros(3)
+        self.last_error = np.zeros(3)
+    
+    def compute_com_acceleration(self, current_state, target_state, dt):
+        """
+        计算质心加速度指令
+        
+        参数:
+            current_state: 当前 [pos, vel, attitude]
+            target_state: 目标 [pos, vel, attitude]
+            dt: 时间步长
+        """
+        # 位置误差
+        pos_error = target_state['pos'] - current_state['pos']
+        
+        # 速度误差
+        vel_error = target_state['vel'] - current_state['vel']
+        
+        # 姿态误差（简化为欧拉角差）
+        attitude_error = target_state['attitude'] - current_state['attitude']
+        
+        # 累积误差
+        self.integral_error += pos_error * dt
+        
+        # PID 控制
+        Kp = 50.0  # 位置增益
+        Kd = 10.0  # 速度增益
+        Ki = 1.0   # 积分增益
+        Katt = 30.0  # 姿态增益
+        
+        com_acc = (
+            Kp * pos_error + 
+            Kd * vel_error + 
+            Ki * self.integral_error +
+            Katt * attitude_error
+        )
+        
+        return com_acc
+```
+
+### 姿态控制：保持躯干水平
+
+**核心**：通过调整 4 条腿的"虚拟腿长"来控制 roll 和 pitch。
+
+```python
+class AttitudeController:
+    """姿态控制器"""
+    
+    def __init__(self, mass=4.5, gravity=9.81):
+        self.m = mass
+        self.g = gravity
+        self.half_width = 0.10   # 半宽
+        self.half_length = 0.18  # 半长
+    
+    def compute_leg_length_corrections(self, roll, pitch, roll_vel, pitch_vel):
+        """
+        计算每条腿的腿长修正量
+        
+        roll: 横向倾角（弧度）
+        pitch: 前后倾角（弧度）
+        
+        返回:
+            corrections: 4 条腿的腿长修正量 [FL, FR, RL, RR]
+        """
+        # 横向控制（左右腿差）
+        # 假设 roll > 0 = 向右倾斜
+        # 需要 FL 和 RL 腿变长，FR 和 RR 腿变短
+        roll_correction = (roll * 0.5 + roll_vel * 0.1) * self.half_width
+        
+        # 前后控制（前后腿差）
+        pitch_correction = (pitch * 0.5 + pitch_vel * 0.1) * self.half_length
+        
+        # 4 条腿的修正量
+        corrections = np.zeros(4)
+        corrections[0] = roll_correction + pitch_correction    # FL
+        corrections[1] = -roll_correction + pitch_correction   # FR
+        corrections[2] = roll_correction - pitch_correction    # RL
+        corrections[3] = -roll_correction - pitch_correction   # RR
+        
+        return corrections
+```
+
+---
+
+## 4.3.8 完整的平衡控制流程
+
+**把所有模块串起来**：
+
+```python
+class BalanceController:
+    """完整的平衡控制器"""
+    
+    def __init__(self):
+        self.state_estimator = StateEstimatorEKF(dt=0.002)
+        self.com_controller = COMController()
+        self.attitude_controller = AttitudeController()
+    
+    def update(self, imu_data, joint_angles, joint_velocities, 
+               base_vel_cmd, dt):
+        """
+        平衡控制主循环（500 Hz）
+        
+        参数:
+            imu_data: [ax, ay, az, gx, gy, gz, roll, pitch, yaw]
+            joint_angles: 12 维
+            joint_velocities: 12 维
+            base_vel_cmd: (vx, vy, wz) 速度指令
+            dt: 时间步长
+        
+        返回:
+            target_joint_angles: 12 维目标关节角
+        """
+        # 1. 状态估计（EKF）
+        imu_meas = imu_data[:6]  # ax, ay, az, gx, gy, gz
+        self.state_estimator.predict(imu_meas)
+        
+        # 假设足底接触，更新 base 高度
+        base_height_obs = 0.20  # 简化：假设 base 高度 0.20m
+        self.state_estimator.update(joint_angles, base_height_obs)
+        
+        # 2. 获取状态
+        state = self.state_estimator.get_state()
+        
+        # 3. 质心控制
+        target_state = {
+            'pos': np.array([0, 0, 0.20]),  # 目标位置
+            'vel': np.array([base_vel_cmd[0], base_vel_cmd[1], 0]),
+            'attitude': np.array([0, 0, 0])  # 目标姿态
+        }
+        current_state = {
+            'pos': state['position'],
+            'vel': state['velocity'],
+            'attitude': imu_data[6:9]  # roll, pitch, yaw
+        }
+        com_acc = self.com_controller.compute_com_acceleration(
+            current_state, target_state, dt
+        )
+        
+        # 4. 姿态控制
+        leg_corrections = self.attitude_controller.compute_leg_length_corrections(
+            imu_data[6], imu_data[7],  # roll, pitch
+            state['angular_velocity'][0], state['angular_velocity'][1]
+        )
+        
+        # 5. 把控制输出转换成关节角
+        # （这里需要 FK 反解 + IK，简化处理）
+        target_joint_angles = self._convert_to_joint_angles(
+            com_acc, leg_corrections, joint_angles
+        )
+        
+        return target_joint_angles
+```
+
+---
+
+## 4.3.9 平衡控制 vs RL 策略
+
+| 维度 | 平衡控制（传统）| RL 策略（学习）|
+|------|----------------|---------------|
+| 实现难度 | 高（10+ 状态、5+ 增益）| 低（奖励函数 + 训练）|
+| 适应能力 | 差 | 强 |
+| 实时性 | 高（< 1ms）| 中（5-10ms）|
+| 调参难度 | 极高 | 中 |
+| 性能上限 | 中 | 高 |
+
+**OpenDoge V1.0 推荐**：
+
+- **优先用 RL**——训练栈会自己学会平衡
+- **EKF 状态估计仍然要**——RL 需要准确的 base 状态作为输入
+- **PID 姿态控制作为备份**——RL 失败时手动模式
+
+---
+
+## 4.3.10 状态估计常见问题
+
+### Q1：EKF 发散
+
+**症状**：估计的 base 高度突然变成 nan 或 ±10m
+
+**原因**：过程噪声 Q 太小，滤波器过度相信预测
+
+**排查**：
+
+```python
+# 加大 Q
+Q = np.eye(13) * 0.1  # 原来是 0.01
+```
+
+### Q2：base 姿态估计滞后
+
+**症状**：实际倾角已经偏了 5°，但 EKF 估计还是 0°
+
+**原因**：观测噪声 R 太大，滤波器过度相信预测
+
+**排查**：
+
+```python
+# 减小 R
+R = np.eye(3) * 0.0001  # 原来是 0.001
+```
+
+### Q3：IMU 漂移严重
+
+**症状**：静止时 EKF 估计的 yaw 缓慢漂移
+
+**原因**：IMU 陀螺仪零偏未校准
+
+**排查**：
+
+```python
+# 静止时校准陀螺仪
+def calibrate_gyro(imu_measurements, n_samples=1000):
+    """校准陀螺仪零偏"""
+    gyro_bias = np.zeros(3)
+    for _ in range(n_samples):
+        gyro_bias += imu_measurements[3:6]
+    return gyro_bias / n_samples
+
+# 在 imu_data 中减去零偏
+imu_data[3:6] -= gyro_bias
+```
+
+### Q4：足端打滑时 EKF 出错
+
+**症状**：打滑时 EKF 估计的 base 位置跳变
+
+**原因**：足端不再静止，"足端接触地面"假设失效
+
+**排查**：
+
+```python
+# 加接触检测
+def is_foot_in_contact(foot_force, threshold=10.0):
+    return foot_force > threshold
+
+# 只在接触时更新
+if is_foot_in_contact(foot_force):
+    state_estimator.update(joint_angles, base_height_obs)
+```
+
+---
+
+## 4.3.11 进阶：UKF 和 ESKF
+
+### UKF（Unscented Kalman Filter）
+
+**比 EKF 更好的非线性处理**：
+
+```python
+class UKFStateEstimator:
+    """UKF 状态估计器"""
+    
+    def __init__(self, n=13):
+        self.n = n
+        self.alpha = 0.001  # UT 变换参数
+        self.beta = 2.0
+        self.kappa = 0.0
+    
+    def generate_sigma_points(self, state, P):
+        """生成 sigma 点"""
+        n = self.n
+        lambda_ = self.alpha**2 * (n + self.kappa) - n
+        
+        sigma_points = np.zeros((2*n+1, n))
+        sigma_points[0] = state
+        
+        # 矩阵平方根
+        try:
+            L = np.linalg.cholesky((n + lambda_) * P)
+        except np.linalg.LinAlgError:
+            # P 不是正定，加 jitter
+            P_jitter = P + 1e-9 * np.eye(n)
+            L = np.linalg.cholesky((n + lambda_) * P_jitter)
+        
+        for i in range(n):
+            sigma_points[i+1] = state + L[i]
+            sigma_points[n+1+i] = state - L[i]
+        
+        return sigma_points
+    
+    def predict_ukf(self, state, P, imu_measurement, dt):
+        """UKF 预测步骤"""
+        # 1. 生成 sigma 点
+        sigma_points = self.generate_sigma_points(state, P)
+        
+        # 2. 通过非线性函数传播
+        sigma_pred = np.array([
+            predict_state(sp, imu_measurement, dt) 
+            for sp in sigma_points
+        ])
+        
+        # 3. 计算加权均值和协方差
+        weights = self.compute_weights()
+        state_pred = np.sum(weights[:, None] * sigma_pred, axis=0)
+        P_pred = self.Q + np.sum(
+            weights[:, None, None] * 
+            np.einsum('ni,nj->nij', sigma_pred - state_pred, sigma_pred - state_pred),
+            axis=0
+        )
+        
+        return state_pred, P_pred
+```
+
+### ESKF（Error State Kalman Filter）
+
+**专门处理四元数奇异性的滤波器**：
+
+```python
+class ESKFStateEstimator:
+    """ESKF 状态估计器"""
+    
+    def __init__(self):
+        # 误差状态（15 维，旋转用 3 维误差向量）
+        self.error_state = np.zeros(15)
+        # 标称状态
+        self.nominal_state = np.zeros(13)
+        self.nominal_state[3] = 1.0  # 四元数 w=1
+        # 协方差
+        self.P = np.eye(15) * 0.01
+    
+    def predict(self, imu_measurement, dt):
+        # 标称状态用 IMU 直接积分
+        self.nominal_state = predict_state(
+            self.nominal_state, imu_measurement, dt
+        )
+        
+        # 误差协方差更新
+        F = compute_error_state_jacobian(imu_measurement, dt)
+        self.P = F @ self.P @ F.T + self.Q
+    
+    def update(self, observation):
+        # 计算卡尔曼增益
+        K = ...
+        # 误差状态更新
+        delta = K @ innovation
+        # 误差状态注入到标称状态
+        self.nominal_state[:3] += delta[:3]  # 位置
+        # 旋转部分用四元数乘法
+        delta_q = exp_map_to_quat(delta[3:6])
+        self.nominal_state[3:7] = quat_multiply(delta_q, self.nominal_state[3:7])
+        # 速度
+        self.nominal_state[7:10] += delta[6:9]
+        # 重置误差状态
+        self.error_state = np.zeros(15)
+```
+
+---
+
+## 4.3.12 OpenDoge 的状态估计实践
+
+**OpenDoge V1.0 默认状态估计**：
+
+- **训练时**——仿真器直接提供完美的 base 状态（无需估计）
+- **部署时**——用 IMU + 关节编码器做简单滤波
+
+**简易部署状态估计**（不带 EKF）：
+
+```python
+class SimpleStateEstimator:
+    """OpenDoge V1.0 简化状态估计器"""
+    
+    def __init__(self):
+        self.base_height = 0.20
+        self.smoothed_roll = 0.0
+        self.smoothed_pitch = 0.0
+        self.smoothed_yaw = 0.0
+    
+    def update(self, imu_data, joint_angles, dt):
+        """
+        简化状态估计
+        
+        参数:
+            imu_data: [ax, ay, az, gx, gy, gz, roll, pitch, yaw]
+            joint_angles: 12 维
+        """
+        # 1. 直接用 IMU 算出的 roll/pitch/yaw（互补滤波后的）
+        # 简化：直接用原始值
+        target_roll = imu_data[6]
+        target_pitch = imu_data[7]
+        target_yaw = imu_data[8]
+        
+        # 2. 低通滤波
+        alpha = 0.1  # 平滑系数
+        self.smoothed_roll = alpha * target_roll + (1-alpha) * self.smoothed_roll
+        self.smoothed_pitch = alpha * target_pitch + (1-alpha) * self.smoothed_pitch
+        self.smoothed_yaw = alpha * target_yaw + (1-alpha) * self.smoothed_yaw
+        
+        # 3. base 高度（用正运动学反解）
+        self.base_height = compute_base_height(joint_angles, 
+                                              self.smoothed_roll,
+                                              self.smoothed_pitch)
+        
+        return {
+            'position': np.array([0, 0, self.base_height]),
+            'orientation': np.array([self.smoothed_roll, 
+                                     self.smoothed_pitch, 
+                                     self.smoothed_yaw]),
+            'velocity': np.array([0, 0, 0]),  # 简化：假设 0
+            'angular_velocity': imu_data[3:6]
+        }
+```
+
+---
+
+## 4.3.13 平衡控制常见问题
+
+### Q1：狗子走路时身体前后晃
+
+**症状**：前进方向有 pitch 振荡
+
+**原因**：姿态控制 PID 增益太小
+
+**排查**：
+
+```python
+# 加大 Kp
+Katt = 60.0  # 原来是 30.0
+
+# 加大 Kd
+attitude_kd = 5.0  # 原来是 0.1（这里 Kd 被乘到了 roll_vel 系数里）
+```
+
+### Q2：转弯时身体向内侧倾
+
+**症状**：yaw 控制时狗子向圆心方向倾倒
+
+**原因**：yaw 旋转时离心力未补偿
+
+**排查**：
+
+```python
+# 加离心力补偿
+def centripetal_compensation(vx, wz, mass, com_height):
+    """离心力补偿"""
+    # 向心加速度 = v² / r = v × wz
+    # 补偿 roll = acc × com_height / g
+    centripetal_acc = vx * wz
+    roll_compensation = -centripetal_acc * com_height / 9.81
+    return roll_compensation
+```
+
+### Q3：狗子蹲伏
+
+**症状**：正常走路时 base 高度逐渐降低
+
+**原因**：垂直方向 PD 增益太大 → 振荡 → 累积
+
+**排查**：
+
+```python
+# 减小 Kp 或加 Kd
+Kp = 30.0  # 原来是 50.0
+Kd = 20.0  # 原来是 10.0
+```
+
+### Q4：上坡时身体后仰
+
+**症状**：爬坡时狗子往后倒
+
+**原因**：上坡时"重力在 base 坐标系下"不再是 [0, 0, -g]，而是 [-g*sin(θ), 0, -g*cos(θ)]
+
+**排查**：
+
+```python
+# 在 pitch 估计中补偿
+pitch_estimate = imu_pitch + np.arctan2(0.1, 1.0)  # 假设 10° 坡
+```
+
+### Q5：突然被推时反应迟钝
+
+**症状**：施加外力后狗子要 0.5 秒才开始恢复
+
+**原因**：EKF 滞后或控制响应太慢
+
+**排查**：
+
+```python
+# 减小 EKF 的 R（更相信观测）
+R = np.eye(3) * 0.0001
+
+# 或加大控制增益
+Kp = 80.0
+```
+
+---
+
+## 本章小结
+
+这一章我们深入了平衡控制与状态估计：
+
+1. **支撑多边形**——4 条腿着地形成凸包，ZMP 在凸包内 = 稳定
+2. **ZMP 计算**——地面反作用力的等效作用点
+3. **SLIP 模型**——弹簧负载倒立摆，简化平衡控制
+4. **EKF 状态估计**——IMU + 关节编码器融合
+5. **质心控制**——保持 base 在目标位置
+6. **姿态控制**——保持躯干水平
+7. **完整平衡控制流程**——估计 + 控制 + IK
+8. **EKF 调参**——Q/R 矩阵
+9. **进阶**——UKF、ESKF
+10. **OpenDoge 实践**——简化状态估计器
+11. **5 个常见问题**——晃、转弯倾、蹲、上坡、推
+
+下一章 [4.4 MPC 与 WBC](/docs/04-control/mpc-wbc) 我们会讲**最硬核**的控制算法——MPC（Model Predictive Control）和 WBC（Whole Body Control），这是把"会走"升级到"走得优雅"的关键。

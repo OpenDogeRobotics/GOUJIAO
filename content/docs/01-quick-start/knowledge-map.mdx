@@ -1,0 +1,233 @@
+---
+title: 知识地图
+description: 五层技术栈每一层要学什么、学到什么程度、用什么工具的详细清单
+---
+
+# 知识地图 🗺️
+
+## 这一章在干嘛
+
+上一章我们看了"四足机器人是什么"，这一章要把"我要学什么"摊开来讲。读完这一章你应该得到三件具体的东西：
+
+1. 一张**能力清单**——知道自己最终要掌握哪些技能
+2. 一份**优先级排序**——知道哪些是必须先学的、哪些可以后补
+3. 一个**时间投入预期**——知道每一块大概要花多少小时
+
+如果你只打算"动手做"而不打算"理解原理"，可以跳过这一章；但如果你想从"复制粘贴调参"升级到"独立设计自己的狗子"，这一章就是你的能力地图。
+
+---
+
+## 2.1 五层 × 七项 = OpenDoge 学员的技能矩阵
+
+把上一章的五层结构展开，每一层拆成具体的可学习技能，再标上"做 OpenDoge 学员至少要到什么程度"。这张表是整个教程的"毕业标准"。
+
+### Layer 1 · 硬件层
+
+| 技能 | 你至少要会的程度 | 时间投入 | OpenDoge 配套资源 |
+|------|---------------|---------|------------------|
+| 看懂 SolidWorks 工程图 | 能区分零件/装配体/STEP，能用 FreeCAD 打开 STEP | 8h | OpenDoge_hardware/mechanical/V1.0/（405 个 .SLDPRT + 整机 STEP）|
+| 理解 12 DOF 构型 | 能说清楚每条腿 hip/thigh/calf 三个关节的旋转轴方向 | 4h | OpenDoge_description/urdf/Opendoge.urdf |
+| 电机选型 | 能解释为什么用 EL05/RobStride 而不是 3508/舵机 | 4h | OpenDoge_hardware/datasheets/EL05 说明书 |
+| 3D 打印 / CNC | 至少能看懂打印方向、层高、填充对零件强度的影响 | 4h | Lain《足式机器人扫盲手册》（二）腿部机械设计 |
+| IMU 原理 | 知道 DM-IMU-L1 输出什么、采样率多少、坐标系怎么对齐 | 2h | OpenDoge_hardware/datasheets/dm-imu/ |
+
+**这一层的"及格线"**：拿到 OpenDoge 的 STEP 文件，能在 FreeCAD 里打开并指出哪个零件坏了应该怎么替换；知道电机选型为什么这么选，能复述 EL05 vs 3508 vs 舵机的关键差异。
+
+**这一层的"精通线"**：能基于 OpenDoge 改构型（比如把 calf 改成联动四连杆），自己画 STEP 自己 3D 打印测试。
+
+### Layer 2 · 固件层
+
+| 技能 | 你至少要会的程度 | 时间投入 | OpenDoge 配套资源 |
+|------|---------------|---------|------------------|
+| C++ 基础 | 类、继承、模板、智能指针、CMake | 40h | Robotics_Tutorial/02_C++基础与进阶/（58 篇、11.5 万行）|
+| 嵌入式构建 | colcon build、CMakeLists.txt 编写、交叉编译概念 | 4h | OpenDoge_firmware/（colcon 工程）|
+| SocketCAN | 能用 `candump`/`cansend` 收发 CAN 帧 | 4h | OpenDoge_firmware/scripts/setup_can.sh |
+| EL05/RobStride 协议 | 能解析电机的 q/dq/tau/kp/kd 控制帧 | 4h | OpenDoge_firmware/src/opendoge_deploy/src/el05_socketcan.cpp |
+| ONNX Runtime 推理 | 能加载 .onnx 模型并做 CPU 推理 | 8h | OpenDoge_firmware/src/opendoge_deploy/src/onnx_policy.cpp |
+| 实时控制循环 | 理解 SCHED_FIFO + mlockall 的意义，知道为什么 1kHz 控制必须用 | 4h | OpenDoge_firmware/src/opendoge_deploy/src/main.cpp |
+
+**这一层的"及格线"**：能独立编译 `opendoge_deploy`，能用 `candump` 看到 12 个电机的反馈帧，能用 vCAN 跑通 dry-run 模式。
+
+**这一层的"精通线"**：能改电机协议适配新电机（比如换成达妙 6240P），能加新的安全策略（比如 IMU 异常时进入零力矩模式）。
+
+### Layer 3 · 通信层
+
+| 技能 | 你至少要会的程度 | 时间投入 | OpenDoge 配套资源 |
+|------|---------------|---------|------------------|
+| CAN 总线原理 | 知道 CAN ID、仲裁、帧结构 | 4h | OpenDoge_firmware/scripts/setup_can.sh（can0-can3 4 路 CAN）|
+| ROS2 基础 | topic/service/action、能写一个 publisher/subscriber | 16h | Robotics_Tutorial/02_C++基础与进阶/ + OpenDoge_description/launch/ |
+| IMU 串口协议 | 能解析 DM-IMU 的二进制帧 | 4h | OpenDoge_firmware/tools/imu/dm_imu_bridge.py |
+| 手柄遥控 | 能用 Xbox 手柄发速度指令 | 4h | OpenDoge_firmware/tools/joystick/ |
+
+**这一层的"及格线"**：知道 OpenDoge 的 4 路 CAN 各自对应哪条腿、12 个电机的 CAN ID 是怎么分配的；能用 ROS2 启动 launch 并可视化。
+
+**这一层的"精通线"**：能加一路新的通信（比如再加一个深度相机），不影响其他模块。
+
+### Layer 4 · 控制层
+
+> **这是整个教程最硬核的部分**，也是把 OpenDoge 和"高级遥控车"区分开的关键。
+
+| 技能 | 你至少要会的程度 | 时间投入 | OpenDoge 配套资源 |
+|------|---------------|---------|------------------|
+| 正逆运动学 | 能用 DH 参数推导单腿 FK/IK，能写代码实现 | 12h | GOUJIAO/04-control/kinematics |
+| 雅可比矩阵 | 能推导并写出单腿雅可比 | 4h | Robotics_Tutorial/05_运动控制/10_足式/50_空间向量与浮动基座动力学 |
+| 浮动基座动力学 | 能写出 URDF 里 link 之间的关系，能用 Pinocchio 算正逆动力学 | 16h | Robotics_Tutorial/05_运动控制/10_足式/30_Pinocchio深度精读 |
+| 步态规划 | 能解释 trot/walk/bound/pace 四种步态的相位差 | 8h | GOUJIAO/04-control/gait-planning + Robotics_Tutorial/05_运动控制/10_足式/120_步态管理与接触序列 |
+| 状态估计 | 能用 EKF/UKF 融合 IMU + 关节编码器 + 足底力 | 16h | Robotics_Tutorial/05_运动控制/10_足式/130_腿足状态估计 |
+| WBC/TSID | 能写出基于 QP 的全身控制，求解期望关节力矩 | 16h | Robotics_Tutorial/05_运动控制/10_足式/90_WBC分层优化与TSID |
+| MPC | 理解预测时域/控制时域，能用 OCS2 跑通一个简单 MPC | 16h | Robotics_Tutorial/05_运动控制/10_足式/110_OCS2完整栈与双线程MPC |
+| Sim2Sim 调试 | 能把 Isaac Gym 训练的策略搬到 MuJoCo 里验证 | 8h | OpenDoge_deploy/ |
+
+**这一层的"及格线"**：能推导单腿 FK/IK，能跑通 OpenDoge_train 的 PPO 训练，能把导出的 ONNX 搬到 OpenDoge_deploy 里跑 MuJoCo Sim2Sim。
+
+**这一层的"精通线"**：能基于 OpenDoge 加一个新的控制器（比如把 WBC 换成 NMPC + WBC 的两级架构），能跑通复杂地形。
+
+### Layer 5 · AI 层
+
+| 技能 | 你至少要会的程度 | 时间投入 | OpenDoge 配套资源 |
+|------|---------------|---------|------------------|
+| Python 基础 | 类、装饰器、生成器、numpy/torch | 24h | 任意 Python 教程 + Robotics_Tutorial/01_数学/ |
+| 深度学习基础 | MLP/CNN/RNN/Loss/反向传播 | 24h | Robotics_Tutorial/01_数学/（90 篇、16 万行）|
+| PPO 算法 | 能解释 clipped objective + GAE | 8h | Robotics_Tutorial/05_运动控制/10_足式/190_腿足RL训练栈 |
+| Isaac Gym | 能配置环境、加载 URDF、写奖励函数 | 16h | OpenDoge_train/legged_gym/ + 焦佬《深入浅出强化学习》|
+| 域随机化 | 能解释为什么随机化摩擦力/电机力矩 | 4h | OpenDoge_train/legged_gym/envs/opendoge/ |
+| LSTM + RL | 理解 HIMLoco 怎么用 LSTM 做策略 | 8h | OpenDoge_train/rsl_rl/rsl_rl/modules/ |
+| 模仿学习 | 知道 AMP / 行为克隆 / DAgger 的基本概念 | 8h | GOUJIAO/05-ai/imitation-learning |
+| Sim2Real | 能解释为什么仿真里能跑的策略真机会倒 | 8h | Robotics_Tutorial/05_运动控制/10_足式/200_RL的CPP部署 |
+
+**这一层的"及格线"**：能跑通 OpenDoge_train 的训练流程（train.py → play.py → 导出 ONNX），能调奖励函数的权重让狗子走出像样的步态。
+
+**这一层的"精通线"**：能在 OpenDoge 上复现 HIMLoco / BeyondMimic / DreamWaq 等最新论文的算法。
+
+---
+
+## 2.2 能力清单：做完后你应该是这样的
+
+把上面那张大表浓缩成一份"OpenDoge 学员毕业证书"，如果你能勾掉 80% 以上的项目，说明你已经具备独立做四足机器人的能力：
+
+### 硬件能力
+- [ ] 能独立打开 OpenDoge 的 STEP 文件并指出每个零件的功能
+- [ ] 能解释为什么 EL05 比 3508/舵机更适合做四足
+- [ ] 能正确连接 4 路 CAN 总线、12 个电机、1 个 IMU、1 个 USB2CAN 模块
+
+### 固件能力
+- [ ] 能独立编译 OpenDoge_firmware 的 colcon 工程
+- [ ] 能用 ONNX Runtime 加载 .onnx 模型并跑 CPU 推理
+- [ ] 能加新的安全策略（比如 IMU 异常时进入阻尼模式）
+
+### 通信能力
+- [ ] 能解释 OpenDoge 的 CAN 总线拓扑（can0-can3 ↔ FL/FR/RL/RR）
+- [ ] 能用 ROS2 启动 launch 并可视化 URDF
+- [ ] 能用 Xbox 手柄发速度指令
+
+### 控制能力
+- [ ] 能推导并实现单腿 FK/IK
+- [ ] 能跑通 Isaac Gym 的 PPO 训练并导出 ONNX
+- [ ] 能把 ONNX 搬到 MuJoCo 里跑通 Sim2Sim
+
+### AI 能力
+- [ ] 能解释 PPO 的 clipped objective
+- [ ] 能调奖励函数让狗子走出像样的步态
+- [ ] 能解释域随机化为什么对 Sim2Real 至关重要
+
+---
+
+## 2.3 学习顺序：哪些先学，哪些后补
+
+技能矩阵已经够大，但更关键的是**学它们的顺序**——如果一开始就钻 WBC 的 QP 推导，大概率劝退。OpenDoge 这套教程按"最小可用闭环"原则排课：
+
+### 第一梯队（建议前 2 周学完）
+
+这些是让你"看见狗子在动"的最短路径，缺一项都跑不起来：
+
+1. **Linux 基础 + Python 基础 + Git 基础**（如果你还不会）
+2. **SolidWorks/FreeCAD 看图**（能打开 OpenDoge STEP）
+3. **Isaac Gym 安装 + 跑通 legged_gym demo**
+4. **URDF 基础**（理解 link / joint / transmission 三个核心概念）
+5. **正向运动学**（FK，最容易理解的运动学）
+
+### 第二梯队（第 3-6 周）
+
+这些是让你"理解狗子为什么这样动"的必备理论：
+
+6. **逆运动学**（IK，步态规划的基础）
+7. **雅可比矩阵**（速度映射的基础）
+8. **PD 控制**（电机位置环 + 速度环）
+9. **PPO 算法**（不要求推导，但要能解释）
+10. **奖励函数设计**（调参的核心技能）
+
+### 第三梯队（第 7-12 周）
+
+这些是让你"调出更好的步态"的高级技能：
+
+11. **浮动基座动力学 + Pinocchio**
+12. **状态估计 + IMU 滤波**
+13. **WBC/TSID + QP 求解**
+14. **MPC + OCS2**
+15. **Sim2Real gap 分析 + 域随机化调参**
+
+### 第四梯队（按兴趣选修）
+
+这些是让你"做出差异化"的前沿技能：
+
+16. **HIMLoco + LSTM 记忆步态**
+17. **模仿学习 + AMP**
+18. **视觉感知 + 高程图**
+19. **LocoWiki 的 RC 比赛经验**
+20. **Robotics_Tutorial 的研究方向导引**
+
+> **不要试图一口气全学**。我们见过的常见错误是：第一周就把 WBC、MPC、状态估计全开了，结果一个都没学明白。第一梯队的 5 项里只要缺一项，后面全部跑不通。
+
+---
+
+## 2.4 时间投入的真实账本
+
+"完成 OpenDoge 学习路径到底要花多少时间？"这是学员问得最多的问题之一。给一个真实账本参考（基于 Lain 团队的实际训练营数据 + Robotics_Tutorial 自学者的反馈）：
+
+| 目标 | 投入时间 | 产出 |
+|------|---------|------|
+| **跑通仿真**（在 Isaac Gym 里看到狗子走）| 40-60 小时 | 第一梯队的 5 项技能 + 跑通 train.py |
+| **跑通 Sim2Sim**（MuJoCo 里看到狗子走）| 80-120 小时 | 第二梯队的 5 项技能 + 导出 ONNX + 部署验证 |
+| **实机部署**（真机狗子走起来）| 200-300 小时 | 第三梯队的 5 项技能 + 硬件调试 + Sim2Real gap 处理 |
+| **跑通地形适应**（楼梯、斜坡、不平整地面）| 400-600 小时 | 第四梯队 + 视觉感知 + 复杂奖励工程 |
+| **做出差异化创新**（写论文 / 比赛拿奖 / 产品化）| 800+ 小时 | 全梯队 + 1-2 个深耕方向 |
+
+**重要警告**：上面是**有效学习时间**，不是"打开 IDE 就算"的时间。一个常见的现象是：第 1 周装环境就花了 20 小时——这不丢人，**装环境是学习的一部分**，但要在日志里诚实记下来，不要让自己陷入"我学了 80 小时但还是没动起来"的挫败感。
+
+---
+
+## 2.5 一个隐藏的能力：知道哪里"不该学"
+
+最后这一节是过来人的大实话。
+
+OpenDoge 这个开源项目有一个特点：**它把全栈都摆出来了**。这既是优势也是陷阱——优势是你能看见完整地图，陷阱是你会以为每块都要学懂。
+
+**实际工作中你大概率只需要精通其中两层**：
+
+- **机械工程师**：精通 Layer 1 + 看得懂 Layer 4 的接口
+- **嵌入式工程师**：精通 Layer 2 + Layer 3 + 看得懂 Layer 4 的接口
+- **控制工程师**：精通 Layer 4 + 看得懂 Layer 5 的接口
+- **AI 算法工程师**：精通 Layer 5 + 看得懂 Layer 4 的接口
+
+**"看得懂" ≠ "会做"**。看得懂意味着你能读懂那一层的代码、能理解那一层的 API、能跟那一层的工程师有效沟通。但你不需要自己独立实现一个 WBC。
+
+**给学员的建议**：
+
+1. 先按第一梯队跑通仿真（40-60 小时），确认自己对这件事真的有兴趣
+2. 然后根据自己的背景和兴趣选第二梯队里的一项或两项深入
+3. 剩下的层保持"看得懂"的状态即可
+4. **永远不要追求"全栈精通"——那是一个 5-10 年经验的领域专家才能达到的状态**
+
+---
+
+## 本章小结
+
+这一章我们做了三件事：
+
+1. **画了一张五层 × 七项的技能矩阵**，告诉你 OpenDoge 学员最终要会什么。
+2. **排了四梯队学习顺序**，告诉你哪些先学哪些后补。
+3. **给了真实的时间账本**，让你对投入产出有合理预期。
+
+最重要的一点：**你不是要全栈精通，而是要在某一两层钻深、其余几层能看懂**。这是这个领域所有过来人的共识。
+
+下一章 [1.3 学习路线](/docs/01-quick-start/learning-path) 会基于这张矩阵，给你三条具体的学习路径——选一条适合自己的走到底就行。

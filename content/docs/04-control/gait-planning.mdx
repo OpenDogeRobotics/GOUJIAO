@@ -1,122 +1,900 @@
 ---
 title: 步态规划
-description: 掌握 trot、walk、pace 等经典步态的生成方法
+description: trot/walk/bound/pace 四种步态、相位差、触地序列、足端轨迹生成
 ---
 
 # 步态规划 🚶
 
-步态规划是四足机器人行走控制的核心，决定了机器人如何协调四条腿的运动。
+## 这一章在干嘛
 
-## 步态类型
+上一章你学了运动学——关节角和足端位置怎么互相转换。这一章解决"脚应该往哪里踩"——**步态规划**。
 
-### 常见步态对比
+读完这一章你应该得到：
 
-| 步态 | 支撑腿数 | 占空比 | 速度 | 稳定性 |
-|------|----------|--------|------|--------|
-| **Walk** | 3 | 0.75 | 慢 | 高 |
-| **Trot** | 2 | 0.5 | 中 | 中 |
-| **Pace** | 2 | 0.5 | 中 | 低 |
-| **Bound** | 2 | 0.5 | 快 | 低 |
-| **Gallop** | 1-2 | 0.3 | 最快 | 低 |
-
-### Trot 步态
-
-Trot 是最常用的步态，对角腿同步运动：
-
-```
-时间 →
-
-前左:  ═══════╗  摆动  ╔═══════  支撑
-前右:  摆动  ╔═══════╗  摆动  ╔══
-后左:  摆动  ╔═══════╗  摆动  ╔══
-后右:  ═══════╗  摆动  ╔═══════  支撑
-
-      0    T/4   T/2   3T/4   T
-```
-
-## 足端轨迹
-
-### 摆线轨迹
-
-摆动相使用摆线（cycloid）生成平滑轨迹：
-
-```
-x(t) = S * (t/Ts - sin(2πt/Ts)/(2π))
-z(t) = H * (1 - cos(2πt/Ts)) / 2
-```
-
-其中：
-- S = 步长
-- H = 抬腿高度
-- Ts = 摆动相周期
-
-### Python 实现
-
-```python
-import numpy as np
-
-def cycloid_trajectory(t, T_sw, S=0.1, H=0.05):
-    """
-    生成摆线足端轨迹
-    参数:
-        t: 当前时间（在摆动相内）
-        T_sw: 摆动相周期
-        S: 步长
-        H: 抬腿高度
-    返回:
-        (x, z): 足端位置
-    """
-    ratio = t / T_sw
-    x = S * (ratio - np.sin(2 * np.pi * ratio) / (2 * np.pi))
-    z = H * (1 - np.cos(2 * np.pi * ratio)) / 2
-    return x, z
-```
-
-## 步态状态机
-
-```python
-class GaitStateMachine:
-    def __init__(self, gait_type='trot', T=0.5):
-        self.gait_type = gait_type
-        self.T = T  # 步态周期
-        self.phase = 0.0  # 当前相位 [0, 1)
-        
-        # Trot 步态相位偏移
-        self.phase_offsets = {
-            'FR': 0.0,    # 前右
-            'FL': 0.5,    # 前左
-            'RR': 0.5,    # 后右
-            'RL': 0.0     # 后左
-        }
-    
-    def get_leg_state(self, leg_name):
-        """获取单腿状态（支撑/摆动）"""
-        leg_phase = (self.phase + self.phase_offsets[leg_name]) % 1.0
-        
-        if self.gait_type == 'trot':
-            return 'swing' if leg_phase < 0.5 else 'stance'
-        elif self.gait_type == 'walk':
-            return 'swing' if leg_phase < 0.25 else 'stance'
-        
-    def update(self, dt):
-        """更新步态相位"""
-        self.phase = (self.phase + dt / self.T) % 1.0
-```
-
-## 步态切换
-
-<Cards>
-  <Card title="Walk → Trot" href="#">
-    从静态稳定步态过渡到动态步态
-  </Card>
-  <Card title="Trot → Stand" href="#">
-    从运动状态过渡到站立姿态
-  </Card>
-  <Card title="转向控制" href="#">
-    通过调整步长和相位差实现转向
-  </Card>
-</Cards>
+1. **理解四种基本步态**——trot / walk / bound / pace 的相位差和特点
+2. **会用相位函数生成触地序列**——状态机式步态
+3. **能用足端轨迹生成器**——摆线 / 抛物线 / 三次样条
+4. **能把步态规划 + IK 转换成关节角度**——给 RL 或 WBC 用
 
 ---
 
-> 📚 下一步: [平衡控制](/docs/04-control/balance-control)
+## 4.2.1 什么是步态
+
+**步态**（Gait）是四足机器人腿的协调运动模式，决定了"哪只脚什么时候抬、什么时候落"。
+
+**步态的三个核心要素**：
+
+1. **相位差**（Phase Offset）——四条腿之间的时序关系
+2. **占空比**（Duty Factor β）——每条腿在每个周期里着地的时间比例
+3. **步态周期**（T）——完成一个完整循环的时间
+
+---
+
+## 4.2.2 四种基本步态
+
+### 1. Walk 步态（步行）
+
+**特点**：四条腿依次着地，速度最慢但最稳定
+
+**相位**（以 FL 为参考，相位 0）：
+
+| 腿 | 相位 | 含义 |
+|---|------|------|
+| FL | 0 | t=0 时着地 |
+| FR | 0.25 | 晚 1/4 周期 |
+| RL | 0.5 | 晚 1/2 周期 |
+| RR | 0.75 | 晚 3/4 周期 |
+
+**占空比**：β = 0.75（每条腿 3/4 时间着地，1/4 摆动）
+
+**步态示意**（横轴=时间，每条横线代表一条腿的着地状态）：
+
+```
+时间 →
+FL: ████████████
+FR: ───████████
+RL: ────────████
+RR: ████──────
+```
+
+**应用场景**：低速精细移动、需要稳定性（如穿越不平整地形）
+
+### 2. Trot 步态（小跑）
+
+**特点**：对角腿同时运动，速度较快，RL 默认使用
+
+**相位**：
+
+| 腿 | 相位 |
+|---|------|
+| FL | 0 |
+| FR | 0.5 |
+| RL | 0.5 |
+| RR | 0 |
+
+**占空比**：β = 0.5（每条腿一半时间着地、一半摆动）
+
+**步态示意**：
+
+```
+时间 →
+FL: ████████────
+FR: ────████████
+RL: ────████████
+RR: ████████────
+```
+
+**应用场景**：标准中速行走（OpenDoge 默认）
+
+### 3. Pace 步态（溜蹄）
+
+**特点**：同侧腿同时运动（FL+RL 同时，FR+RR 同时）
+
+**相位**：
+
+| 腿 | 相位 |
+|---|------|
+| FL | 0 |
+| FR | 0.5 |
+| RL | 0 |
+| RR | 0.5 |
+
+**占空比**：β = 0.5
+
+**步态示意**：
+
+```
+时间 →
+FL: ████████────
+FR: ────████████
+RL: ████████────
+RR: ────████████
+```
+
+**应用场景**：长腿动物的常见步态（骆驼、长颈鹿），适合高速直线运动
+
+### 4. Bound 步态（跳跃）
+
+**特点**：前后腿成对运动（FL+FR 同时，RL+RR 同时）
+
+**相位**：
+
+| 腿 | 相位 |
+|---|------|
+| FL | 0 |
+| FR | 0 |
+| RL | 0.5 |
+| RR | 0.5 |
+
+**占空比**：β ≈ 0.4（带腾空相）
+
+**步态示意**：
+
+```
+时间 →
+FL: ████████────
+FR: ████████────
+RL: ────████████
+RR: ────████████
+```
+
+**应用场景**：高速运动、需要跨越障碍
+
+### 五种步态速度对比
+
+| 步态 | 速度范围 | 稳定性 | 能耗 | 速度上限 |
+|------|---------|--------|------|---------|
+| Walk | 0-0.3 m/s | ⭐⭐⭐⭐⭐ | 低 | 0.3 m/s |
+| Trot | 0.3-1.0 m/s | ⭐⭐⭐⭐ | 中 | 1.5 m/s |
+| Pace | 0.5-1.5 m/s | ⭐⭐ | 中 | 2.0 m/s |
+| Bound | 1.0-2.0 m/s | ⭐⭐ | 高 | 3.0 m/s |
+| Gallop | 2.0+ m/s | ⭐ | 高 | 3.0+ m/s |
+
+**OpenDoge 默认 Trot**——平衡了速度和稳定性。
+
+---
+
+## 4.2.3 相位函数
+
+**核心思想**：用归一化时间 $t/T \in [0, 1]$ 描述步态周期，每条腿有独立相位。
+
+### 接触序列
+
+```python
+def get_contact_sequence(t, T, phase_offset, beta=0.5):
+    """
+    判断某条腿在时刻 t 是否着地
+    
+    参数:
+        t: 当前时间（秒）
+        T: 步态周期（秒）
+        phase_offset: 该腿的相位偏移 [0, 1)
+        beta: 占空比（着地时间比例）
+    
+    返回:
+        contact: True=着地, False=摆动
+    """
+    # 归一化相位
+    phase = (t / T + phase_offset) % 1.0
+    
+    # β 是着地时间比例
+    # phase ∈ [0, β): 着地
+    # phase ∈ [β, 1): 摆动
+    contact = phase < beta
+    
+    return contact
+```
+
+### 完整步态状态
+
+```python
+class GaitState:
+    """4 条腿的完整步态状态"""
+    def __init__(self, gait_type='trot', period=0.4):
+        self.gait_type = gait_type
+        self.period = period
+        self.t = 0.0
+        
+        # 4 条腿的相位偏移
+        if gait_type == 'walk':
+            self.phases = [0.0, 0.25, 0.5, 0.75]
+            self.beta = 0.75
+        elif gait_type == 'trot':
+            self.phases = [0.0, 0.5, 0.5, 0.0]
+            self.beta = 0.5
+        elif gait_type == 'pace':
+            self.phases = [0.0, 0.5, 0.0, 0.5]
+            self.beta = 0.5
+        elif gait_type == 'bound':
+            self.phases = [0.0, 0.0, 0.5, 0.5]
+            self.beta = 0.4
+        else:
+            raise ValueError(f"Unknown gait: {gait_type}")
+        
+        # 腿名顺序：FL, FR, RL, RR
+        self.leg_names = ['FL', 'FR', 'RL', 'RR']
+    
+    def update(self, dt):
+        """更新步态时间"""
+        self.t += dt
+    
+    def get_contacts(self):
+        """获取 4 条腿的接触状态"""
+        return [
+            get_contact_sequence(self.t, self.period, 
+                                self.phases[i], self.beta)
+            for i in range(4)
+        ]
+    
+    def get_phases(self):
+        """获取 4 条腿的归一化相位"""
+        return [
+            (self.t / self.period + self.phases[i]) % 1.0
+            for i in range(4)
+        ]
+
+# 使用示例
+gait = GaitState(gait_type='trot', period=0.4)
+for step in range(1000):
+    gait.update(dt=0.001)
+    contacts = gait.get_contacts()
+    # contacts = [True, False, False, True]  # FL 和 RR 着地
+    # 1000 步后，4 条腿交替着地
+```
+
+---
+
+## 4.2.4 足端轨迹生成
+
+**当腿处于摆动相时，足端需要沿轨迹运动**——从前一个落地点到下一个落地点。
+
+**轨迹设计目标**：
+
+1. **平滑**——位置和速度连续
+2. **抬腿高度合适**——能跨过障碍
+3. **落地冲击小**——垂直速度接近 0
+4. **前后距离 = 步长**——符合期望速度
+
+### 常见轨迹类型
+
+#### 1. 摆线轨迹（Cycloid）
+
+**特点**：垂直方向有自然的"抬起-落下"形状
+
+**公式**：
+
+$$
+x(t) = x_0 + (x_f - x_0) \cdot \frac{'{'}t{'}'}{'{'}T_s{'}'} - \frac{'{'}T_s{'}'}{'{'}2\pi{'}'} \sin\left(\frac{'{'}2\pi t{'}'}{'{'}T_s{'}'}\right)
+$$
+
+$$
+z(t) = z_0 + (z_f - z_0) \cdot \frac{'{'}t{'}'}{'{'}T_s{'}'} - \frac{'{'}h{'}'}{'{'}2\pi{'}'} \sin\left(\frac{'{'}2\pi t{'}'}{'{'}T_s{'}'}\right)
+$$
+
+其中 $T_s$ 是摆动时间，$h$ 是抬腿高度。
+
+**优点**：
+- 起点和终点速度 = 0（无冲击落地）
+- 形状自然
+- 计算简单
+
+**缺点**：
+- 抬腿曲线对称（现实中前腿抬得更高）
+
+#### 2. 三次样条（Cubic Spline）
+
+**特点**：用 4 段三次多项式拼接
+
+**应用**：OpenDoge V1.0 默认用这个
+
+**分段**：
+- 0% - 30%：抬腿
+- 30% - 70%：前移
+- 70% - 100%：落地
+
+#### 3. 抛物线 + 直线
+
+**最简单**：
+
+$$
+x(t) = x_0 + v \cdot t
+$$
+
+$$
+z(t) = \begin{'{'}cases{'}'}
+z_0 + h \cdot (4t/T_s)(1 - t/T_s) & \text{'{'}抬腿段{'}'} \\
+z_0 & \text{'{'}着地段{'}'}
+\end{'{'}cases{'}'}
+$$
+
+### 足端轨迹 Python 实现
+
+```python
+def foot_trajectory_swing(phase, start_pos, end_pos, height=0.05):
+    """
+    OpenDoge 足端摆动轨迹
+    
+    参数:
+        phase: 摆动相位 [0, 1)
+        start_pos: 起始位置 (x, y, z)
+        end_pos: 结束位置 (x, y, z)
+        height: 抬腿高度（米）
+    
+    返回:
+        (x, y, z): 当前足端位置
+    """
+    x0, y0, z0 = start_pos
+    xf, yf, zf = end_pos
+    
+    # 水平方向：余弦过渡（速度平滑）
+    horizontal = 0.5 * (1 - np.cos(np.pi * phase))
+    x = x0 + (xf - x0) * horizontal
+    y = y0 + (yf - y0) * horizontal
+    
+    # 垂直方向：分段抛物线
+    if phase < 0.5:
+        # 抬腿（前半段）
+        vertical = 4 * phase * (1 - phase) * height
+    else:
+        # 落地（后半段）
+        # 已经在地面上
+        vertical = 0
+    
+    z = max(z0, zf) + vertical  # 取较高的着地高度
+    
+    return x, y, z
+```
+
+**可视化**（摆动轨迹）：
+
+```
+       ↑
+       │     ╱‾‾‾╲
+  抬腿高度  │   ╱     ╲
+       │  ╱         ╲
+       │╱             ╲
+   ────┘                 ╲────
+   起点                 终点
+```
+
+### 完整步态轨迹生成
+
+```python
+class FootTrajectoryGenerator:
+    """完整步态轨迹生成器"""
+    
+    def __init__(self, gait_type='trot', period=0.4, 
+                 step_length=0.10, step_height=0.05):
+        self.gait = GaitState(gait_type, period)
+        self.step_length = step_length  # 步长（米）
+        self.step_height = step_height  # 抬腿高度（米）
+        
+        # 每条腿的当前步态相位
+        self.leg_phases = np.array([0.0, 0.0, 0.0, 0.0])
+        
+        # 每条腿的当前是"摆动"还是"着地"
+        self.leg_in_swing = np.array([False, False, False, False])
+        
+        # 每条腿的目标落地点（在 base_link 坐标系下）
+        self.target_footholds = np.zeros((4, 3))
+    
+    def update(self, dt, base_vel, base_vel_world):
+        """
+        更新所有 4 条腿的足端位置
+        
+        参数:
+            dt: 时间步长
+            base_vel: 机体速度指令 (vx, vy, wz)
+            base_vel_world: 机体在世界系下的速度
+        """
+        self.gait.update(dt)
+        contacts = self.gait.get_contacts()
+        phases = self.gait.get_phases()
+        
+        foot_positions = np.zeros((4, 3))
+        
+        for i in range(4):
+            if contacts[i]:
+                # 着地相：足端不动（但跟着 base 移动）
+                # 简化处理：保持在默认落足点附近
+                foot_positions[i] = self.target_footholds[i]
+                # 进入摆动
+                if self.leg_in_swing[i]:
+                    self.leg_in_swing[i] = False
+                    # 摆动结束，锁定新落足点
+                    self.target_footholds[i] = self._compute_new_foothold(
+                        i, base_vel, base_vel_world
+                    )
+            else:
+                # 摆动相：沿轨迹运动
+                if not self.leg_in_swing[i]:
+                    self.leg_in_swing[i] = True
+                    # 摆动开始，记录起始位置
+                    self.swing_start_pos[i] = self.target_footholds[i].copy()
+                
+                # 计算摆动轨迹
+                # 摆动相位 = (当前 phase - 着地结束相位) / 摆动时间比例
+                swing_phase = phases[i]  # [0, 1)
+                foot_positions[i] = foot_trajectory_swing(
+                    swing_phase,
+                    self.swing_start_pos[i],
+                    self.target_footholds[i],
+                    self.step_height
+                )
+        
+        return foot_positions
+```
+
+---
+
+## 4.2.5 Raibert 启发式落脚点
+
+**关键问题**：摆动相结束时的"目标落地点"应该在哪？
+
+**经典答案**：**Raibert 启发式**——基于机体速度的前馈 + 反馈补偿。
+
+### Raibert 公式
+
+$$
+p_{'{'}foot,desired{'}'} = \frac{'{'}T_{'{'}swing{'}'}{'}'}{'{'}2{'}'} \cdot v_{'{'}base{'}'} + k_p \cdot (v_{'{'}base{'}'} - v_{'{'}base,measured{'}'})
+$$
+
+其中：
+
+- $T_{'{'}swing{'}'}$：摆动相时间
+- $v_{'{'}base{'}'}$：期望机体速度
+- $v_{'{'}base,measured{'}'}$：实际机体速度
+- $k_p$：反馈增益（典型值 0.02-0.05）
+
+**简化版**（只用前馈）：
+
+```python
+def raibert_foothold(leg_idx, base_vel, swing_time, 
+                     default_x_offset, leg_length=0.10):
+    """
+    Raibert 启发式落脚点
+    
+    参数:
+        leg_idx: 腿索引 (0=FL, 1=FR, 2=RL, 3=RR)
+        base_vel: 期望机体速度 (vx, vy, wz)
+        swing_time: 摆动相时间
+        default_x_offset: 默认落足点 X 偏移（base_link 坐标系）
+        leg_length: 腿长（米）
+    
+    返回:
+        target_foothold: 落足点位置
+    """
+    vx, vy, wz = base_vel
+    
+    # 腿在 base_link 系下的默认落足点
+    # FL/FR 在前，RL/RR 在后
+    if leg_idx < 2:  # 前腿
+        default_x = default_x_offset
+    else:  # 后腿
+        default_x = -default_x_offset
+    
+    # Raibert 前馈：半个步长 = 速度 × 摆动时间 / 2
+    step_x = vx * swing_time / 2
+    step_y = vy * swing_time / 2
+    
+    # 旋转补偿：yaw 旋转导致腿的轨迹
+    if leg_idx == 0:  # FL
+        rot_y = wz * swing_time * leg_length / 2
+    elif leg_idx == 1:  # FR
+        rot_y = -wz * swing_time * leg_length / 2
+    elif leg_idx == 2:  # RL
+        rot_y = wz * swing_time * leg_length / 2
+    else:  # RR
+        rot_y = -wz * swing_time * leg_length / 2
+    
+    # 最终落足点（在 base_link 坐标系下）
+    target_x = default_x + step_x
+    target_y = rot_y + step_y
+    target_z = -leg_length  # 假设腿完全伸直
+    
+    return np.array([target_x, target_y, target_z])
+```
+
+---
+
+## 4.2.6 把步态轨迹转换成关节角
+
+**拿到 4 个足端目标位置后，用 IK 转换成关节角度**：
+
+```python
+def gait_to_joint_angles(foot_targets, current_angles, L1=0.10, L2=0.10):
+    """
+    把 4 个足端目标位置转换成 12 个关节角
+    
+    参数:
+        foot_targets: 4 个足端目标位置 (4, 3)
+        current_angles: 当前关节角 (12,)，用于避免奇异位
+    
+    返回:
+        joint_angles: 目标关节角 (12,)
+    """
+    joint_angles = np.zeros(12)
+    
+    for i in range(4):
+        # 腿的足端目标位置（在 hip 局部坐标系下）
+        foot_in_hip = foot_targets[i]  # 简化：假设已经在 hip 系下
+        
+        # IK
+        theta1, theta2, theta3, success = inverse_kinematics(
+            foot_in_hip[0], foot_in_hip[1], foot_in_hip[2],
+            L1=L1, L2=L2
+        )
+        
+        if not success:
+            # IK 失败，保持当前角度
+            theta1 = current_angles[i*3 + 0]
+            theta2 = current_angles[i*3 + 1]
+            theta3 = current_angles[i*3 + 2]
+        
+        joint_angles[i*3 + 0] = theta1
+        joint_angles[i*3 + 1] = theta2
+        joint_angles[i*3 + 2] = theta3
+    
+    return joint_angles
+```
+
+---
+
+## 4.2.7 步态参数调试
+
+**调步态参数是 RL 训练外的另一条路**——传统控制也能调出不错的步态。
+
+### 关键参数
+
+| 参数 | 典型值 | 调整方向 |
+|------|--------|---------|
+| 步态周期 T | 0.4 s | 调小 = 加快，0.3-0.5 常用 |
+| 步长 L | 0.10 m | 调大 = 走更快，0.05-0.20 常用 |
+| 抬腿高度 h | 0.05 m | 调大 = 越障能力强，0.03-0.08 常用 |
+| 占空比 β | 0.5 (trot) | 调大 = 更稳，0.5-0.75 常用 |
+| 落足点 X 偏移 | 0.18 m | 调小 = 更紧凑，0.15-0.22 常用 |
+
+### 调参经验
+
+**问题 1：狗子走不稳，老摔倒**
+
+可能原因 + 解决：
+
+1. **步态周期太短**——加大 T（0.4 → 0.5）
+2. **步长太大**——减小 step_length（0.10 → 0.05）
+3. **抬腿高度不够**——加 step_height（0.05 → 0.08）
+4. **占空比太低**——加 β（0.5 → 0.6）
+5. **IK 解接近奇异位**——加 damping 或选解
+
+**问题 2：狗子走不快**
+
+1. **步态周期太长**——减小 T
+2. **步长太小**——加大 step_length
+3. **占空比太大**——减小 β
+
+**问题 3：狗子转弯困难**
+
+1. **Raibert 公式的旋转补偿项太大**——减小 $k_p$
+2. **yaw 控制增益太高**——调控制参数
+3. **需要专门的转向步态**——Pace 步态转弯更顺
+
+---
+
+## 4.2.8 步态可视化
+
+**调试步态最直观的方式是画图**：
+
+```python
+import matplotlib.pyplot as plt
+
+def visualize_gait(gait, n_steps=1000):
+    """可视化步态状态"""
+    fig, axes = plt.subplots(4, 1, figsize=(12, 8), sharex=True)
+    
+    leg_names = ['FL', 'FR', 'RL', 'RR']
+    colors = ['red', 'blue', 'green', 'orange']
+    
+    for i, (ax, name, color) in enumerate(zip(axes, leg_names, colors)):
+        # 收集接触状态
+        contacts = []
+        phases = []
+        for step in range(n_steps):
+            gait.update(dt=0.001)
+            c = gait.get_contacts()[i]
+            contacts.append(1.0 if c else 0.0)
+            phases.append(gait.get_phases()[i])
+        
+        # 重置
+        gait.t = 0
+        
+        # 画接触状态
+        ax.fill_between(range(n_steps), 0, contacts, 
+                        color=color, alpha=0.5, label=f'{name} contact')
+        ax.set_ylabel(f'{name}')
+        ax.set_ylim(-0.1, 1.1)
+        ax.legend(loc='upper right')
+        ax.grid(True, alpha=0.3)
+    
+    axes[-1].set_xlabel('Time step (ms)')
+    axes[0].set_title(f'Gait: {gait.gait_type} (β={gait.beta})')
+    plt.tight_layout()
+    plt.savefig(f'gait_{gait.gait_type}.png', dpi=150)
+    plt.show()
+
+# 画 4 种步态
+for gait_type in ['walk', 'trot', 'pace', 'bound']:
+    g = GaitState(gait_type=gait_type, period=0.4)
+    visualize_gait(g)
+```
+
+**预期输出**：4 张图，每张显示对应步态的接触序列。
+
+---
+
+## 4.2.9 OpenDoge 的步态实践
+
+**OpenDoge V1.0 的步态**：
+
+- **训练时**——HIMLoco 训练栈会自己学出步态
+- **部署时**——ONNX 策略已经学好了步态
+- **运行时**——不需要显式步态规划器
+
+**但学员可以这样用步态规划**：
+
+1. **教学目的**——理解步态原理
+2. **调试 RL 训练**——用步态规划作为 baseline 对比
+3. **手动模式**——某些特殊场景用步态规划代替 RL
+
+### OpenDoge_train 里的步态定义
+
+```python
+# legged_gym/envs/opendoge/opendoge_config.py
+class OpendogeCfg(LeggedRobotCfg):
+    class gait:
+        # 步态类型
+        gait_mode = "trot"  # walk / trot / pace / bound
+        
+        # 步态参数
+        period = 0.4        # 步态周期（秒）
+        swing_height = 0.05 # 抬腿高度（米）
+        
+        # 步态相位
+        if gait_mode == "trot":
+            phase_offsets = [0.0, 0.5, 0.5, 0.0]  # FL, FR, RL, RR
+        elif gait_mode == "walk":
+            phase_offsets = [0.0, 0.25, 0.5, 0.75]
+        
+        # 占空比
+        beta = 0.5  # trot
+```
+
+### OpenDoge_deploy 里的步态（如果有）
+
+V1.0 没有显式步态规划器。如果你想加：
+
+```python
+# 创建一个 gait_planner.py 模块
+class GaitPlanner:
+    def __init__(self, config):
+        self.gait = GaitState(config.gait_type, config.gait_period)
+        self.ik = LegInverseKinematics(L1=config.thigh_length, 
+                                         L2=config.calf_length)
+    
+    def plan(self, base_vel, joint_states, dt):
+        """规划 12 个关节的目标角度"""
+        self.gait.update(dt)
+        contacts = self.gait.get_contacts()
+        phases = self.gait.get_phases()
+        
+        target_angles = np.zeros(12)
+        for i in range(4):
+            if contacts[i]:
+                # 着地相：足端保持在地面，跟随 base 移动
+                # 这里需要 inverse kinematics 算出关节角
+                target_foot = self._default_foothold(i, base_vel)
+            else:
+                # 摆动相：沿轨迹运动
+                target_foot = self._swing_trajectory(i, phases[i], base_vel)
+            
+            # IK 转换
+            thetas = self.ik.solve(target_foot)
+            target_angles[i*3:i*3+3] = thetas
+        
+        return target_angles
+```
+
+---
+
+## 4.2.10 步态规划 vs RL 策略
+
+| 维度 | 步态规划（传统）| RL 策略（学习）|
+|------|---------------|---------------|
+| 调参难度 | 高（10+ 参数）| 低（奖励函数 + 域随机化）|
+| 适应能力 | 差（参数固定）| 强（自动适应地形）|
+| 性能上限 | 中（受限于人工设计）| 高（理论上）|
+| 实现复杂度 | 中 | 高（训练 1-2 天）|
+| 实时性 | 高 | 中（推理 5-10ms）|
+| 部署难度 | 低 | 中（需要 ONNX 推理）|
+
+**OpenDoge V1.0 推荐**：
+
+- **学习路径**——先学步态规划（理解原理），再学 RL（理解训练）
+- **实际项目**——优先用 RL 训练，步态规划作为回退方案
+
+---
+
+## 4.2.11 步态能量效率
+
+**为什么 trot 是最常用的步态？**——能量效率最优。
+
+### 能量效率的影响因素
+
+1. **相位差**——trot 的对角运动利用了"重力 + 惯性"的自然耦合
+2. **占空比**——β=0.5 让每条腿的工作和休息时间平衡
+3. **步长**——步长 = 速度 × 周期，能耗正比于步长的平方
+4. **抬腿高度**——抬得越高越耗能
+
+### 不同步态的能耗对比
+
+| 步态 | 相对能耗 | 原因 |
+|------|---------|------|
+| Walk | 1.0x (基准) | 慢但稳 |
+| Trot | 0.7x | 对角耦合最优 |
+| Pace | 0.9x | 横向力大 |
+| Bound | 1.2x | 腾空相耗能 |
+
+---
+
+## 4.2.12 步态转换
+
+**实际场景中常常需要在步态间切换**：
+
+```python
+class GaitTransition:
+    """步态转换器（平滑过渡）"""
+    
+    def __init__(self):
+        self.current_gait = 'trot'
+        self.target_gait = 'trot'
+        self.transition_time = 0.0
+        self.transition_duration = 0.5  # 0.5 秒过渡
+    
+    def request_gait(self, new_gait):
+        """请求切换步态"""
+        if new_gait != self.target_gait:
+            self.target_gait = new_gait
+            self.transition_time = 0.0
+    
+    def update(self, dt, base_vel):
+        """更新并返回当前步态状态"""
+        if self.current_gait != self.target_gait:
+            self.transition_time += dt
+            if self.transition_time >= self.transition_duration:
+                self.current_gait = self.target_gait
+                self.transition_time = 0
+        
+        # 简化处理：直接返回当前步态
+        return GaitState(self.current_gait, period=0.4)
+```
+
+**平滑过渡的难点**：
+
+- 接触序列需要平滑切换（避免腿突然被卡住）
+- 关节角度需要平滑插值
+- RL 策略可能不支持所有步态（需要重新训练）
+
+---
+
+## 4.2.13 高级话题：基于优化的步态规划
+
+**前沿方法**——把步态规划建模成优化问题：
+
+```python
+# 用 OCS2 / Crocoddyl 做基于优化的步态规划
+# （Robotics_Tutorial/05_运动控制/10_足式/150 详细讲解）
+
+# 核心思路：
+# 决策变量：步态相位序列、落足点
+# 目标函数：最小化能量 + 跟踪参考轨迹
+# 约束：接触力约束、摩擦锥、关节限位
+
+# 这种方法比 Raibert 启发式效果好 30-50%
+# 但实现复杂，OpenDoge V1.0 暂不涉及
+```
+
+---
+
+## 4.2.14 常见问题排查
+
+### Q1：步态看起来对但狗子走不动
+
+**症状**：步态规划输出正常关节角，但狗子原地踏步
+
+**原因**：落足点 X 偏移不对（步长没反映到 base 运动）
+
+**排查**：
+
+```python
+# 检查落足点 X 偏移
+print(f"Default X offset: {gait_planner.default_x_offset}")
+# OpenDoge 典型值：前腿 +0.18m，后腿 -0.18m
+```
+
+### Q2：狗子走路时身体剧烈晃动
+
+**症状**：前进方向有明显的上下颠簸
+
+**原因**：抬腿高度太大 / 步态周期太短
+
+**排查**：
+
+```python
+# 减小抬腿高度
+step_height = 0.03  # 原来是 0.05
+
+# 加长步态周期
+period = 0.5  # 原来是 0.4
+```
+
+### Q3：转弯时打滑
+
+**症状**：yaw 控制时狗子原地转，但不打滑
+
+**原因**：Raibert 旋转补偿项太大
+
+**排查**：
+
+```python
+# 减小旋转补偿
+raibert_kp = 0.02  # 原来是 0.05
+```
+
+### Q4：脚落地时冲击大
+
+**症状**：能听到"砰砰"声
+
+**原因**：垂直方向速度不连续
+
+**排查**：
+
+```python
+# 用余弦过渡代替线性
+horizontal = 0.5 * (1 - np.cos(np.pi * phase))
+# 而不是
+horizontal = phase
+```
+
+### Q5：4 条腿的步态相位不对
+
+**症状**：FL 和 RL 都在摆动，而不是 trot
+
+**原因**：phase_offsets 顺序错了
+
+**排查**：
+
+```python
+# FL, FR, RL, RR 的顺序必须是这个
+phase_offsets = [0.0, 0.5, 0.5, 0.0]  # ✅ FL=RR, FR=RL
+phase_offsets = [0.0, 0.0, 0.5, 0.5]  # ❌ 这是 Bound
+```
+
+---
+
+## 本章小结
+
+这一章我们深入了步态规划：
+
+1. **四种基本步态**——walk/trot/pace/bound 的相位差和应用场景
+2. **相位函数**——归一化时间 + 占空比生成接触序列
+3. **足端轨迹**——摆线/三次样条/抛物线三种实现
+4. **Raibert 启发式**——基于机体速度的前馈落脚点
+5. **步态→IK→关节角**——把足端轨迹转换成 12 维控制
+6. **步态可视化**——Matplotlib 画接触序列
+7. **OpenDoge 的步态实践**——训练/部署/调参
+8. **步态规划 vs RL 策略**——传统 vs 学习的对比
+9. **能量效率**——trot 是最优步态
+10. **步态转换**——平滑过渡
+11. **基于优化的步态规划**——OCS2/Crocoddyl 前沿
+12. **5 个常见问题排查**——走不动、晃动、打滑、冲击、相位错
+
+下一章 [4.3 平衡控制与状态估计](/docs/04-control/balance-control) 我们会讲平衡控制——ZMP、SLIP 模型、状态估计（EKF 融合 IMU 和关节编码器），这是从"会走"到"走稳"的关键。

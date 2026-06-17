@@ -1,110 +1,1087 @@
 ---
-title: ROS 集成
-description: 学习 ROS/ROS2 的集成方法
+title: ROS2 集成
+description: OpenDoge 如何用 ROS2 做可视化、调试、工具链
 ---
 
-# ROS 集成 🤖
+# ROS2 集成 🤖
 
-ROS（Robot Operating System）是机器人开发的标准框架，大狗完整支持 ROS2。
+## 这一章在干嘛
 
-## ROS2 架构
+上一章你学了 OpenDoge 的通信层——SocketCAN、EL05 协议、IMU 串口、命令流。这一章进入**辅助工具层**——ROS2 集成。
+
+读完这一章你应该得到：
+
+1. **理解 OpenDoge 与 ROS2 的关系**——为什么 OpenDoge 运行时不用 ROS2，但开发/调试用 ROS2
+2. **会用 OpenDoge_description 的 launch 文件**——RViz 可视化 URDF
+3. **理解 TF 树**——12 关节层级关系
+4. **能写简单的 ROS2 节点**——订阅传感器、发布命令
+
+---
+
+## 3.3.1 OpenDoge 的 ROS2 角色定位
+
+**关键设计哲学**：**OpenDoge 运行时不用 ROS2，但开发/调试离不开 ROS2**。
+
+### 运行时不用 ROS2
+
+**OpenDoge_firmware 是独立 C++ 二进制，运行时不需要 ROS2**：
 
 ```
-┌─────────────────────────────────────────┐
-│           ROS2 Humble 框架               │
-├─────────────────────────────────────────┤
-│  ┌─────────┐  ┌─────────┐  ┌─────────┐ │
-│  │  节点    │  │  话题    │  │  服务    │ │
-│  │ (Nodes) │  │(Topics) │  │(Services)│ │
-│  └─────────┘  └─────────┘  └─────────┘ │
-├─────────────────────────────────────────┤
-│              DDS 中间件                   │
-│        (Fast DDS / Cyclone DDS)         │
-└─────────────────────────────────────────┘
+opendoge_deploy (单进程 C++)
+  → CPU ONNX 策略推理 @ 100 Hz
+  → 位置目标保持 @ 200 Hz
+  → EL05 q/dq/tau/kp/kd 控制 @ 1000 Hz
+  → SocketCAN can0/can1/can2/can3
+  → 12× EL05/RobStride 电机
 ```
 
-## 大狗 ROS2 包结构
+**为什么运行时不用 ROS2**：
 
-```
-dagou_ros2/
-├── dagou_description/      # URDF 模型
-│   ├── urdf/
-│   └── meshes/
-├── dagou_hardware/         # 硬件接口
-│   ├── src/
-│   └── include/
-├── dagou_control/          # 控制器
-│   ├── config/
-│   └── launch/
-├── dagou_simulation/       # 仿真
-│   └── worlds/
-└── dagou_bringup/          # 启动文件
-    └── launch/
-```
+1. **实时性**——ROS2 的 DDS 通信延迟在毫秒级，破坏 1ms 控制循环
+2. **降低依赖**——RK3588 不用装 ROS2 daemon，节省资源
+3. **简化部署**——一个二进制就能跑，方便交叉编译和 OTA 升级
+4. **避免单点故障**——ROS2 daemon 挂了整个系统完蛋
 
-## 核心话题
+### 开发/调试离不开 ROS2
 
-| 话题名称 | 消息类型 | 频率 | 说明 |
-|----------|----------|------|------|
-| `/joint_states` | sensor_msgs/JointState | 1kHz | 关节状态 |
-| `/imu/data` | sensor_msgs/Imu | 1kHz | IMU 数据 |
-| `/cmd_vel` | geometry_msgs/Twist | 100Hz | 速度指令 |
-| `/joint_commands` | std_msgs/Float64MultiArray | 1kHz | 关节指令 |
-
-## 启动仿真
+**OpenDoge_description 是纯 ROS2 包，做开发和调试用**：
 
 ```bash
-# 启动 Gazebo 仿真
-ros2 launch dagou_bringup sim.launch.py
+# 可视化 URDF
+ros2 launch launch/display.launch
 
-# 启动控制器
-ros2 launch dagou_control controller.launch.py
+# 查看 TF 树
+ros2 run tf2_tools view_frames
 
-# 发送测试指令
-ros2 topic pub /cmd_vel geometry_msgs/Twist '{linear: {x: 0.5}, angular: {z: 0.0}}'
+# 录制传感器数据
+ros2 bag record -a
+
+# 集成 OpenDoge_firmware
+ros2 launch launch/opendoge_bringup.launch
 ```
 
-## RViz 可视化
+**为什么开发/调试要用 ROS2**：
 
-```bash
-# 启动 RViz
-ros2 launch dagou_bringup rviz.launch.py
-```
+1. **RViz 可视化**——3D 显示机器人模型、传感器数据
+2. **ros2 bag**——录制回放数据
+3. **tf2**——自动管理坐标系变换
+4. **可视化工具链**——rqt、PlotJuggler 等
 
-在 RViz 中可以实时查看：
-- 机器人模型和 TF 变换
-- 传感器数据可视化
-- 路径和轨迹显示
+---
 
-## 自定义节点示例
+## 3.3.2 ROS2 核心概念回顾
+
+这一节是 ROS2 的速成。如果你已经熟悉 ROS2，可以跳过。
+
+### 节点（Node）
+
+**节点**是 ROS2 中的基本执行单元，每个节点是一个独立进程：
 
 ```python
 import rclpy
 from rclpy.node import Node
-from sensor_msgs.msg import Imu
 
-class IMUListener(Node):
+class IMUPublisher(Node):
     def __init__(self):
-        super().__init__('imu_listener')
-        self.subscription = self.create_subscription(
-            Imu, '/imu/data', self.imu_callback, 10)
+        super().__init__('imu_publisher')
+        # 创建一个 publisher，发布 sensor_msgs/Imu 消息到 /imu/data
+        self.publisher_ = self.create_publisher(Imu, '/imu/data', 10)
+        # 100ms 周期回调
+        self.timer = self.create_timer(0.01, self.publish_imu)
     
-    def imu_callback(self, msg):
-        self.get_logger().info(
-            f'Orientation: {msg.orientation.x}, {msg.orientation.y}, {msg.orientation.z}'
-        )
+    def publish_imu(self):
+        msg = Imu()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        # ... 填充数据
+        self.publisher_.publish(msg)
+```
 
-def main():
-    rclpy.init()
-    node = IMUListener()
-    rclpy.spin(node)
-    node.destroy_node()
-    rclpy.shutdown()
+### 主题（Topic）
+
+**主题**是节点间异步通信的通道：
+
+```
+传感器节点 ──pub──→ /imu/data ──sub──→ 控制节点
+控制节点 ──pub──→ /cmd_vel  ──sub──→ 机器人节点
+```
+
+**特点**：
+
+- **多对多**——一个 topic 多个 publisher / 多个 subscriber
+- **异步**——publisher 不需要等 subscriber
+- **类型化**——每个 topic 有固定消息类型
+
+### 服务（Service）
+
+**服务**是节点间同步通信的方式：
+
+```python
+# 客户端
+client = node.create_client(SetMode, 'set_mode')
+request = SetMode.Request()
+request.mode = 'walking'
+future = client.call_async(request)
+
+# 服务端
+def handle_set_mode(request, response):
+    if request.mode == 'walking':
+        start_walking()
+        response.success = True
+    return response
+service = node.create_service(SetMode, 'set_mode', handle_set_mode)
+```
+
+### 参数（Parameter）
+
+**参数**是节点的配置：
+
+```bash
+# 命令行设置
+ros2 run my_package my_node --ros-args -p max_speed:=0.5
+
+# 查看参数
+ros2 param list
+ros2 param get /imu_publisher sample_rate
+```
+
+### 消息（Message）
+
+**消息**是 topic/service 的数据结构：
+
+```python
+# 标准消息
+from sensor_msgs.msg import Imu, JointState, Image
+from geometry_msgs.msg import Twist, Pose
+from std_msgs.msg import Float32
+
+# 自定义消息（需要 msg 文件）
+from opendoge_msgs.msg import MotorCommand
+```
+
+---
+
+## 3.3.3 OpenDoge 的 ROS2 包结构
+
+OpenDoge 在 GitHub 上有专门的 ROS2 描述包：`OpenDoge_description`：
+
+```
+OpenDoge_description/
+├── URDF/                          # ROS2 包根目录
+│   ├── urdf/
+│   │   ├── Opendoge.urdf          # 完整 URDF
+│   │   └── Opendoge.csv           # 关节映射表
+│   ├── meshes/                    # STL 网格
+│   │   ├── base_link.STL
+│   │   ├── FL_hip.STL
+│   │   ├── FL_thigh.STL
+│   │   ├── FL_calf.STL
+│   │   └── ...
+│   ├── config/
+│   │   └── joint_names_Opendoge.yaml
+│   ├── launch/
+│   │   ├── display.launch         # RViz 可视化
+│   │   ├── gazebo.launch          # Gazebo 仿真
+│   │   └── opendoge_bringup.launch  # 启动 OpenDoge_firmware + ROS2
+│   ├── xml/                       # MuJoCo 模型（不是 ROS2 用）
+│   │   ├── Opendoge.xml
+│   │   └── scene.xml
+│   ├── package.xml                # ROS2 包元数据
+│   └── CMakeLists.txt
+```
+
+### package.xml
+
+```xml
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>opendoge_description</name>
+  <version>1.0.0</version>
+  <description>
+    OpenDoge 四足机器人 ROS2 描述包
+  </description>
+  <maintainer email="opendoge@example.com">OpenDoge Team</maintainer>
+  <license>BSD</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <!-- 依赖 -->
+  <depend>robot_state_publisher</depend>
+  <depend>joint_state_publisher</depend>
+  <depend>rviz2</depend>
+  <depend>xacro</depend>
+  <depend>gazebo_ros</depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
+```
+
+### CMakeLists.txt
+
+```cmake
+cmake_minimum_required(VERSION 3.16)
+project(opendoge_description LANGUAGES CXX)
+
+# 查找 ROS2 依赖
+find_package(ament_cmake REQUIRED)
+find_package(urdf REQUIRED)
+find_package(xacro REQUIRED)
+find_package(rviz2 REQUIRED)
+
+# 安装 URDF 文件
+install(DIRECTORY urdf meshes launch config xml
+  DESTINATION share/${PROJECT_NAME}
+)
+
+ament_package()
+```
+
+---
+
+## 3.3.4 URDF 文件详解
+
+URDF（Unified Robot Description Format）是 ROS2 中描述机器人的标准格式。
+
+### OpenDoge URDF 结构
+
+```xml
+<?xml version="1.0"?>
+<robot name="opendoge">
+
+  <!-- ============ 材质定义 ============ -->
+  <material name="black">
+    <color rgba="0.0 0.0 0.0 1.0"/>
+  </material>
+  <material name="blue">
+    <color rgba="0.0 0.0 0.8 1.0"/>
+  </material>
+
+  <!-- ============ 机身 base_link ============ -->
+  <link name="base_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="package://opendoge_description/meshes/base_link.STL"/>
+      </geometry>
+      <material name="white"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="package://opendoge_description/meshes/base_link.STL"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <mass value="2.0"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <inertia ixx="0.01" ixy="0" ixz="0" iyy="0.02" iyz="0" izz="0.02"/>
+    </inertial>
+  </link>
+
+  <!-- ============ 左前腿 (FL) ============ -->
+  <link name="FL_hip">
+    <visual>
+      <geometry>
+        <mesh filename="package://opendoge_description/meshes/FL_hip.STL"/>
+      </geometry>
+    </visual>
+    <inertial>
+      <mass value="0.3"/>
+      <inertia ixx="0.0005" ixy="0" ixz="0" iyy="0.0005" iyz="0" izz="0.0005"/>
+    </inertial>
+  </link>
+  
+  <joint name="FL_hip_joint" type="revolute">
+    <parent link="base_link"/>
+    <child link="FL_hip"/>
+    <origin xyz="0.18 0.10 0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.0" upper="1.0" effort="20" velocity="10"/>
+  </joint>
+
+  <link name="FL_thigh">...</link>
+  <joint name="FL_thigh_joint" type="revolute">
+    <parent link="FL_hip"/>
+    <child link="FL_thigh"/>
+    <origin xyz="0 0 -0.05" rpy="0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-1.0" upper="1.0" effort="20" velocity="10"/>
+  </joint>
+
+  <link name="FL_calf">...</link>
+  <joint name="FL_calf_joint" type="revolute">
+    <parent link="FL_thigh"/>
+    <child link="FL_calf"/>
+    <origin xyz="0 0 -0.1" rpy="0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="0" upper="2.5" effort="20" velocity="10"/>
+  </joint>
+
+  <link name="FL_foot">...</link>
+  <joint name="FL_foot_joint" type="fixed">
+    <parent link="FL_calf"/>
+    <child link="FL_foot"/>
+  </joint>
+
+  <!-- ============ 其他 3 条腿类似 ============ -->
+  <!-- 右前腿 FR，右后腿 RR，左后腿 RL -->
+
+</robot>
+```
+
+### 关键 URDF 标签
+
+| 标签 | 作用 | 必填 |
+|------|------|------|
+| `<link>` | 刚体定义（视觉/碰撞/惯性）| ✅ |
+| `<joint>` | 关节定义（父子关系、运动轴、限位）| ✅ |
+| `<visual>` | 视觉网格（用于 RViz 显示）| ❌ |
+| `<collision>` | 碰撞网格（用于 Gazebo 仿真）| ❌ |
+| `<inertial>` | 惯性参数（质量、转动惯量）| ❌（但仿真要）|
+
+### joint 类型
+
+| type | 含义 | OpenDoge 用法 |
+|------|------|--------------|
+| `revolute` | 旋转关节，有限位 | 12 个主动关节 |
+| `continuous` | 旋转关节，无限位 | ❌（未用）|
+| `prismatic` | 移动关节 | ❌（未用）|
+| `fixed` | 固定关节 | 4 个 foot 关节 |
+| `floating` | 浮动基座 | ❌（IMU 在 base_link 上）|
+
+### 关节限位
+
+```xml
+<limit lower="-1.0" upper="1.0" effort="20" velocity="10"/>
+```
+
+- `lower` / `upper`：角度范围（弧度）
+- `effort`：最大力矩（Nm）
+- `velocity`：最大角速度（rad/s）
+
+**OpenDoge 的实际限位**（典型值）：
+
+| 关节 | 角度范围 | 最大力矩 | 最大角速度 |
+|------|---------|---------|----------|
+| hip abduction | -30° ~ +30° | 20 Nm | 10 rad/s |
+| hip pitch | -60° ~ +60° | 20 Nm | 10 rad/s |
+| knee pitch | 0° ~ 150° | 20 Nm | 10 rad/s |
+
+---
+
+## 3.3.5 Launch 文件
+
+Launch 文件是 ROS2 启动多个节点的"快捷方式"。
+
+### display.launch
+
+```python
+# launch/display.launch.py
+from launch import LaunchDescription
+from launch_ros.actions import Node
+from launch.substitutions import Command
+import os
+
+def generate_launch_description():
+    # 找到 URDF 文件路径
+    urdf_path = os.path.join(
+        get_package_share_directory('opendoge_description'),
+        'urdf', 'Opendoge.urdf'
+    )
+    
+    # 加载 URDF
+    robot_description = open(urdf_path).read()
+    
+    return LaunchDescription([
+        # 1. 关节状态发布器（GUI）
+        Node(
+            package='joint_state_publisher_gui',
+            executable='joint_state_publisher_gui',
+            name='joint_state_publisher_gui',
+        ),
+        
+        # 2. 机器人状态发布器（发布 TF）
+        Node(
+            package='robot_state_publisher',
+            executable='robot_state_publisher',
+            name='robot_state_publisher',
+            parameters=[{'robot_description': robot_description}]
+        ),
+        
+        # 3. RViz
+        Node(
+            package='rviz2',
+            executable='rviz2',
+            name='rviz2',
+            arguments=['-d', os.path.join(
+                get_package_share_directory('opendoge_description'),
+                'config', 'view.rviz'
+            )]
+        ),
+    ])
+```
+
+### 启动 display.launch
+
+```bash
+cd ~/workspace/OpenDoge_description
+source /opt/ros/humble/setup.bash
+ros2 launch launch/display.launch
+```
+
+启动后会看到：
+
+- **RViz 窗口**——3D 显示 OpenDoge 模型
+- **joint_state_publisher_gui 窗口**——12 个滑块，可以拖动查看关节运动
+- **TF 树可视化**——12 个关节的层级关系
+
+### 验证 URDF
+
+```bash
+# 命令行检查 URDF 语法
+check_urdf urdf/Opendoge.urdf
+
+# 可视化 URDF 树结构
+urdf_to_graphiz urdf/Opendoge.urdf
+
+# 打印 URDF 树
+ros2 run tf2_tools view_frames
+```
+
+---
+
+## 3.3.6 TF 树
+
+TF（Transform）是 ROS2 管理坐标系变换的标准机制。OpenDoge 的 TF 树有 13 个坐标系（base_link + 12 个关节坐标系）：
+
+```
+                          world
+                            │
+                       (static_transform)
+                            │
+                       base_link
+                            │
+        ┌───────────────┬────┴────┬───────────────┐
+        │               │         │               │
+    FL_hip           FR_hip    RL_hip         RR_hip
+        │               │         │               │
+    FL_thigh         FR_thigh  RL_thigh       RR_thigh
+        │               │         │               │
+    FL_calf          FR_calf   RL_calf        RR_calf
+        │               │         │               │
+    FL_foot         FR_foot   RL_foot        RR_foot
+```
+
+### TF 树可视化
+
+```bash
+ros2 run tf2_tools view_frames
+# 生成 frames_xxx.pdf 文件，包含完整的 TF 树图
+evince frames_xxx.pdf
+```
+
+### 在代码中查询 TF
+
+```python
+import rclpy
+from rclpy.node import Node
+from tf2_ros import TransformListener, Buffer
+
+class TFQueryExample(Node):
+    def __init__(self):
+        super().__init__('tf_query_example')
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+    
+    def get_foot_position(self, leg):
+        """获取指定腿的足端位置"""
+        try:
+            transform = self.tf_buffer.lookup_transform(
+                'base_link',
+                f'{leg}_foot',
+                rclpy.time.Time()
+            )
+            return transform.transform.translation
+        except Exception as e:
+            self.get_logger().error(f'TF lookup failed: {e}')
+            return None
+```
+
+---
+
+## 3.3.7 常用 ROS2 命令
+
+下面是 OpenDoge 学员需要熟悉的 ROS2 命令清单。
+
+### topic 相关
+
+```bash
+# 列出所有 topic
+ros2 topic list
+
+# 查看 topic 类型
+ros2 topic info /imu/data
+
+# 实时打印 topic 数据
+ros2 topic echo /imu/data
+ros2 topic echo /joint_states
+
+# 查看 topic 频率
+ros2 topic hz /imu/data
+ros2 topic bw /camera/depth/image_rect_raw
+
+# 录制 topic
+ros2 bag record /imu/data /joint_states
+ros2 bag record -a  # 录制所有
+
+# 回放 topic
+ros2 bag play <bag_name>
+```
+
+### node 相关
+
+```bash
+# 列出所有 node
+ros2 node list
+
+# 查看 node 信息
+ros2 node info /imu_publisher
+
+# 启动 node
+ros2 run <package> <executable>
+```
+
+### service 相关
+
+```bash
+# 列出所有 service
+ros2 service list
+
+# 查看 service 类型
+ros2 service type /set_mode
+
+# 调用 service
+ros2 service call /set_mode std_srvs/srv/SetBool '{data: true}'
+```
+
+### parameter 相关
+
+```bash
+# 列出所有参数
+ros2 param list
+
+# 查看参数
+ros2 param get /imu_publisher sample_rate
+
+# 设置参数
+ros2 param set /imu_publisher sample_rate 200.0
+```
+
+### TF 相关
+
+```bash
+# 查看 TF 树
+ros2 run tf2_tools view_frames
+
+# 查看两个坐标系之间的变换
+ros2 run tf2_ros tf2_echo base_link FL_foot
+```
+
+### 包管理
+
+```bash
+# 编译
+colcon build --symlink-install
+
+# source 环境
+source install/setup.bash
+
+# 查找包
+ros2 pkg list | grep opendoge
+
+# 查找可执行文件
+ros2 pkg executables opendoge_description
+```
+
+---
+
+## 3.3.8 自定义 ROS2 节点：连接 OpenDoge_firmware
+
+**关键设计**：OpenDoge_firmware 不直接和 ROS2 通信——通过**桥接节点**做协议转换。
+
+### IMU 桥接节点
+
+```python
+# tools/imu_bridge_node.py
+import rclpy
+from rclpy.node import Node
+from sensor_msgs.msg import Imu
+from std_msgs.msg import Float32MultiArray
+import serial
+import struct
+import numpy as np
+
+class IMUBridgeNode(Node):
+    def __init__(self):
+        super().__init__('imu_bridge_node')
+        
+        # 声明参数
+        self.declare_parameter('port', '/dev/ttyUSB0')
+        self.declare_parameter('baud', 115200)
+        self.declare_parameter('frame_id', 'imu_link')
+        
+        port = self.get_parameter('port').value
+        baud = self.get_parameter('baud').value
+        frame_id = self.get_parameter('frame_id').value
+        
+        # 打开串口
+        self.ser = serial.Serial(port, baud, timeout=0.005)
+        
+        # 创建 publisher
+        self.imu_pub = self.create_publisher(Imu, '/imu/data', 10)
+        
+        # 500 Hz 定时器
+        self.timer = self.create_timer(0.002, self.publish_imu)
+        
+        self.get_logger().info(f'IMU bridge started on {port}@{baud}')
+    
+    def publish_imu(self):
+        try:
+            # 查找帧头
+            while True:
+                byte1 = self.ser.read(1)
+                if byte1 == b'\xAA':
+                    byte2 = self.ser.read(1)
+                    if byte2 == b'\x55':
+                        break
+            
+            # 读取 24 字节数据
+            payload = self.ser.read(24)
+            if len(payload) != 24:
+                return
+            
+            # 解析 6 个 float
+            ax, ay, az, gx, gy, gz = struct.unpack('<6f', payload)
+            
+            # 构造 Imu 消息
+            msg = Imu()
+            msg.header.stamp = self.get_clock().now().to_msg()
+            msg.header.frame_id = 'imu_link'
+            msg.linear_acceleration.x = ax
+            msg.linear_acceleration.y = ay
+            msg.linear_acceleration.z = az
+            msg.angular_velocity.x = gx
+            msg.angular_velocity.y = gy
+            msg.angular_velocity.z = gz
+            # orientation 留空（由 EKF 估计）
+            
+            self.imu_pub.publish(msg)
+        
+        except Exception as e:
+            self.get_logger().error(f'IMU read error: {e}')
+    
+    def destroy_node(self):
+        self.ser.close()
+        super().destroy_node()
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = IMUBridgeNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
 
 if __name__ == '__main__':
     main()
 ```
 
+### 手柄桥接节点
+
+```python
+# tools/joystick_bridge_node.py
+import rclpy
+from rclpy.node import Node
+from geometry_msgs.msg import Twist
+import pygame
+
+class JoystickBridgeNode(Node):
+    def __init__(self):
+        super().__init__('joystick_bridge_node')
+        
+        # 初始化 pygame
+        pygame.init()
+        self.joystick = pygame.joystick.Joystick(0)
+        self.joystick.init()
+        
+        # 创建 publisher
+        self.cmd_vel_pub = self.create_publisher(Twist, '/cmd_vel', 10)
+        
+        # 100 Hz 定时器
+        self.timer = self.create_timer(0.01, self.publish_cmd)
+        
+        # 最大速度（m/s 和 rad/s）
+        self.max_vx = 0.5
+        self.max_vy = 0.3
+        self.max_wz = 1.0
+        
+        self.get_logger().info('Joystick bridge started')
+    
+    def publish_cmd(self):
+        pygame.event.pump()
+        
+        # 读取手柄轴
+        # axis 1: 左摇杆 Y（前进后退）
+        # axis 0: 左摇杆 X（左右平移）
+        # axis 3: 右摇杆 X（左右旋转）
+        vx_raw = -self.joystick.get_axis(1)
+        vy_raw = -self.joystick.get_axis(0)
+        wz_raw = -self.joystick.get_axis(3)
+        
+        # 死区
+        if abs(vx_raw) < 0.05: vx_raw = 0
+        if abs(vy_raw) < 0.05: vy_raw = 0
+        if abs(wz_raw) < 0.05: wz_raw = 0
+        
+        # 缩放
+        cmd = Twist()
+        cmd.linear.x = vx_raw * self.max_vx
+        cmd.linear.y = vy_raw * self.max_vy
+        cmd.angular.z = wz_raw * self.max_wz
+        
+        self.cmd_vel_pub.publish(cmd)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = JoystickBridgeNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
+```
+
+### 启动整个 OpenDoge 系统
+
+```python
+# launch/opendoge_bringup.launch.py
+from launch import LaunchDescription
+from launch_ros.actions import Node
+
+def generate_launch_description():
+    return LaunchDescription([
+        # 1. robot_state_publisher（URDF → TF）
+        Node(
+            package='robot_state_publisher',
+            executable='robot_state_publisher',
+            name='robot_state_publisher',
+            parameters=[{'robot_description': ...}]
+        ),
+        
+        # 2. IMU 桥接节点
+        Node(
+            package='opendoge_tools',
+            executable='imu_bridge_node',
+            name='imu_bridge_node',
+            parameters=[{
+                'port': '/dev/ttyUSB0',
+                'baud': 115200
+            }]
+        ),
+        
+        # 3. 手柄桥接节点
+        Node(
+            package='opendoge_tools',
+            executable='joystick_bridge_node',
+            name='joystick_bridge_node'
+        ),
+        
+        # 4. OpenDoge_firmware（独立 C++ 进程）
+        # 注意：这一行不通过 ROS2 启动，是独立进程
+        ExecuteProcess(
+            cmd=['bash', '-c', 'source /opt/ros/humble/setup.bash && '
+                                '/opt/opendoge/bin/opendoge_deploy'],
+            name='opendoge_deploy'
+        ),
+    ])
+```
+
 ---
 
-> 📚 下一步: [控制算法](/docs/04-control)
+## 3.3.9 RViz 配置
+
+RViz 是 ROS2 的 3D 可视化工具。OpenDoge 提供了一份预配置的 RViz 配置文件：
+
+### 启动 RViz
+
+```bash
+# 启动 display launch（包含 RViz）
+ros2 launch launch/display.launch
+
+# 或者单独启动 RViz
+ros2 run rviz2 rviz2 -d config/view.rviz
+```
+
+### 关键配置项
+
+| 显示项 | 类型 | Topic | 作用 |
+|--------|------|-------|------|
+| RobotModel | -- | -- | 显示 URDF 模型 |
+| TF | -- | -- | 显示坐标系树 |
+| IMU | sensor_msgs/Imu | /imu/data | 显示加速度和角速度 |
+| Image | sensor_msgs/Image | /camera/color/image_raw | 显示 RGB 图像 |
+| DepthCloud | sensor_msgs/PointCloud2 | /camera/depth/points | 显示点云 |
+| LaserScan | sensor_msgs/LaserScan | /scan | 显示激光雷达 |
+| MarkerArray | visualization_msgs/MarkerArray | /visualization_marker | 显示自定义标记 |
+| Path | nav_msgs/Path | /path | 显示轨迹 |
+| Odometry | nav_msgs/Odometry | /odom | 显示里程计 |
+
+### 自定义 RViz 配置
+
+保存为 `~/.rviz2/opendoge.rviz`：
+
+```yaml
+Panels:
+  - Class: rviz_common/Displays
+    Help Height: 78
+    Name: Displays
+    Property Tree Widget:
+      Expanded:
+        - /Global Options1
+      Splitter Ratio: 0.5
+    Tree Height: 600
+Visualization Manager:
+  Displays:
+    - Class: rviz_default_plugins/RobotModel
+      Name: RobotModel
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /robot_description
+    
+    - Class: rviz_default_plugins/TF
+      Name: TF
+      Show Arrows: true
+      Show Axes: true
+      Show Names: true
+    
+    - Alpha: 0.6
+      Class: rviz_default_plugins/Imu
+      Name: IMU
+      Topic:
+        Depth: 5
+        Value: /imu/data
+  
+  Global Options:
+    Background Color: 48; 48; 48
+    Default Light: true
+    Fixed Frame: base_link
+```
+
+---
+
+## 3.3.10 数据录制与回放
+
+ROS2 的 `ros2 bag` 工具可以录制、回放所有 topic 数据。
+
+### 录制
+
+```bash
+# 录制所有 topic
+ros2 bag record -a
+
+# 录制指定 topic
+ros2 bag record /imu/data /joint_states /cmd_vel
+
+# 录制并限制大小（每 100MB 一个文件）
+ros2 bag record -a --max-bag-size 100000000
+
+# 录制 60 秒
+ros2 bag record -a --duration 60
+```
+
+### 回放
+
+```bash
+# 回放 bag
+ros2 bag play my_bag
+
+# 循环回放
+ros2 bag play my_bag --loop
+
+# 减慢回放速度（0.5x）
+ros2 bag play my_bag --rate 0.5
+```
+
+### 检查 bag 内容
+
+```bash
+# 查看 bag 信息
+ros2 bag info my_bag
+
+# 输出：
+# Files:             my_bag_0.db3
+# Bag size:          1.2 MB
+# Duration:          30.5s
+# Start:             Jun 13 2026 16:00:00.123
+# End:               Jun 13 2026 16:00:30.456
+# Messages:          1525
+# Topic information: 
+#   Topic: /imu/data    | Type: sensor_msgs/Imu | Count: 1525 | Serialization Format: cdr
+```
+
+### OpenDoge 调试场景
+
+**场景 1：录制 OpenDoge 走路数据**
+
+```bash
+# 录制 5 分钟
+ros2 bag record /imu/data /joint_states /cmd_vel -a --duration 300
+
+# 回放分析（用 PlotJuggler）
+ros2 bag play my_walk_bag &
+plotjuggler
+```
+
+**场景 2：录制失败数据用于复现**
+
+```bash
+# 出问题时立即按 Ctrl+C 停止
+ros2 bag record -a
+# 录制文件中
+# 1. 检查 bag 找问题时刻
+ros2 bag info crash_bag
+# 2. 重放
+ros2 bag play crash_bag
+```
+
+---
+
+## 3.3.11 OpenDoge ROS2 生态
+
+### OpenDoge 自己的 ROS2 包
+
+| 包 | 作用 | 必装 |
+|---|------|------|
+| `opendoge_description` | URDF、meshes、launch | ✅ |
+| `opendoge_tools` | 桥接节点（IMU/手柄/键盘）| ✅ |
+| `opendoge_msgs` | 自定义消息（电机命令、状态）| ✅ |
+
+### 社区 ROS2 包（推荐）
+
+| 包 | 作用 |
+|---|------|
+| `realsense2_camera` | D435i 深度相机驱动 |
+| `imu_filter_madgwick` | IMU 姿态融合（互补滤波）|
+| `robot_localization` | EKF 状态估计 |
+| `plotjuggler` | 数据可视化 |
+| `ros2_control` | 控制器框架 |
+| `moveit2` | 运动规划（机械臂用）|
+
+---
+
+## 3.3.12 常见问题排查
+
+### Q1：URDF 加载失败
+
+**症状**：`robot_state_publisher` 报 `Failed to parse URDF`
+
+**排查**：
+
+```bash
+# 1. 单独验证 URDF
+check_urdf urdf/Opendoge.urdf
+
+# 2. 查看具体错误
+ros2 launch launch/display.launch
+# 终端会打印具体错误位置
+```
+
+### Q2：RViz 看不到机器人
+
+**症状**：RViz 启动了但 3D 视口空白
+
+**排查**：
+
+1. 检查 `Fixed Frame` 是否设为 `base_link`
+2. 检查 `RobotModel` 的 `Description Topic` 路径
+3. 手动订阅 `/robot_description` topic 验证
+
+### Q3：TF 树缺坐标系
+
+**症状**：`ros2 run tf2_tools view_frames` 看不到某些坐标系
+
+**排查**：
+
+1. 检查 joint_state_publisher 是否在运行
+2. 检查 URDF 里 link 名称拼写
+3. 用 `ros2 topic echo /joint_states` 看数据
+
+### Q4：ros2 bag 录制失败
+
+**症状**：`ros2 bag record` 立刻退出
+
+**排查**：
+
+```bash
+# 1. 检查磁盘空间
+df -h
+
+# 2. 检查权限
+ls -la ~/bag_files/
+
+# 3. 指定输出目录
+ros2 bag record -a -o /tmp/bag_output
+```
+
+### Q5：自定义消息找不到
+
+**症状**：`from opendoge_msgs.msg import MotorCommand` 报 ModuleNotFoundError
+
+**排查**：
+
+```bash
+# 1. 确保自定义消息包已编译
+colcon build --packages-select opendoge_msgs
+
+# 2. source 环境
+source install/setup.bash
+
+# 3. 验证消息可见
+ros2 interface show opendoge_msgs/msg/MotorCommand
+```
+
+---
+
+## 本章小结
+
+这一章我们学习了 ROS2 集成：
+
+1. **OpenDoge 与 ROS2 的关系**——运行时不用 ROS2，开发/调试用 ROS2
+2. **URDF 文件**——12 DOF 的完整描述、joint/link/visual/collision/inertial 标签
+3. **Launch 文件**——display.launch、opendoge_bringup.launch
+4. **TF 树**——13 个坐标系（base_link + 12 关节）的层级关系
+5. **常用 ROS2 命令**——topic/node/service/param/tf 的高频命令
+6. **桥接节点**——IMU 桥接、手柄桥接、命令桥接
+7. **RViz 配置**——RobotModel、TF、IMU、Image 等显示项
+8. **数据录制回放**——ros2 bag 的完整工作流
+9. **OpenDoge ROS2 生态**——自有包 + 社区包
+10. **5 个常见问题排查**——URDF/RViz/TF/bag/自定义消息
+
+**软件篇（第三章）到这里写完前 3 篇**。下一章 [3.4 OpenDoge_firmware 源码精读](/docs/03-software/firmware-source) 我们会深入 `opendoge_deploy` 的核心源码，把控制循环、状态机、安全检查三大核心模块拆开讲。

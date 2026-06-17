@@ -5,6 +5,7 @@
     "index",
     "reinforcement-learning",
     "imitation-learning",
-    "vision-perception"
+    "vision-perception",
+    "training-tuning"
   ]
 }

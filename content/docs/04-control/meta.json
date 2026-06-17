@@ -5,6 +5,7 @@
     "index",
     "kinematics",
     "gait-planning",
-    "balance-control"
+    "balance-control",
+    "mpc-wbc"
   ]
 }

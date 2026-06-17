@@ -1,209 +1,769 @@
 ---
 title: 视觉感知
-description: 利用计算机视觉技术实现环境感知、目标检测和地形分析
+description: 深度相机、点云处理、地形识别——给狗子装"眼睛"
 ---
 
 # 视觉感知 👁️
 
-视觉感知是具身智能的关键能力，让机器人能够"看懂"周围环境。
+## 这一章在干嘛
 
-## 传感器配置
+前两章你学了 RL 和模仿学习——让狗子"会动"。这一章讲**让狗子"看见"**——视觉感知。
 
-### 摄像头选型
+读完这一章你应该得到：
 
-| 类型 | 分辨率 | 帧率 | 特点 | 用途 |
-|------|--------|------|------|------|
-| RGB 摄像头 | 1920×1080 | 30fps | 彩色图像 | 目标识别、导航 |
-| 深度相机 | 640×480 | 30fps | 深度信息 | 地形分析、避障 |
-| 事件相机 | - | 高动态 | 低延迟 | 高速运动 |
-| 鱼眼相机 | 1920×1080 | 30fps | 大视角 | 环境感知 |
+1. **理解深度相机原理**——Realsense、ZED、激光雷达
+2. **会处理点云数据**——PCL、Open3D
+3. **掌握地形识别**——可通行区域分类
+4. **理解视觉策略**——end-to-end 视觉运动
 
-## 目标检测
+---
 
-### YOLO 集成
+## 5.3.1 为什么需要视觉
+
+**本体感觉（proprioception）的局限**：
+
+- 只能感知"自己"——不知道前面是什么
+- 遇到障碍物没有反应
+- 走楼梯不知道台阶高度
+- 复杂地形无法处理
+
+**视觉的价值**：
+
+- **可通行区域识别**——哪里能走、哪里不能
+- **障碍物检测**——绕开、翻越、还是停下
+- **地形分类**——平地、草地、楼梯、斜坡
+- **环境理解**——地图、目标检测
+
+**OpenDoge V1.0 状态**——**无视觉**，纯本体感觉。
+**V2.0 规划**——加 RealSense D435i + 视觉策略。
+
+---
+
+## 5.3.2 深度相机原理
+
+**主流深度相机**：
+
+| 型号 | 类型 | 范围 | 价格 | 适用场景 |
+|------|------|------|------|----------|
+| Intel RealSense D435i | 主动红外结构光 | 0.3-3m | $300 | 室内/室外近距 |
+| Intel RealSense D455 | 主动红外结构光 | 0.6-6m | $400 | 室外中距 |
+| Stereolabs ZED 2 | 双目立体 | 0.2-20m | $450 | 大范围 |
+| OAK-D Lite | 双目 + VPU | 0.4-8m | $150 | 边缘计算 |
+| 禾赛 XT32 激光雷达 | ToF 激光 | 0.1-80m | $2000 | 室外远距 |
+
+**OpenDoge V2.0 推荐**——RealSense D435i（价格便宜、易集成、SDK 完善）。
+
+### D435i 规格
+
+```
+相机参数:
+- RGB: 1920×1080 @ 30fps
+- 深度: 1280×720 @ 90fps
+- 视场角: 87° × 58°
+- 深度范围: 0.3-3m
+- IMU: BMI055 (6 自由度)
+- 尺寸: 90 × 25 × 25 mm
+- 重量: 75g
+- 接口: USB 3.0
+```
+
+**安装位置**——头部前向：
+
+```
+        ┌─────────┐
+        │ RealSense│  ← 相机
+        │  D435i   │
+        └────┬────┘
+             │  USB
+             ↓
+        ┌─────────┐
+        │  主控板  │
+        │  RK3588  │
+        └────┬────┘
+             │  CAN
+             ↓
+        ┌─────────┐
+        │  电机    │
+        │  12 个   │
+        └─────────┘
+```
+
+---
+
+## 5.3.3 RealSense SDK 使用
+
+**Python SDK 安装**：
+
+```bash
+pip install pyrealsense2
+```
+
+**基本数据流**：
 
 ```python
-import cv2
-import torch
+import pyrealsense2 as rs
+import numpy as np
 
-class ObjectDetector:
-    def __init__(self, model_path='yolov8n.pt'):
-        # 加载 YOLO 模型
-        self.model = torch.hub.load('ultralytics/yolov5', 
-                                     'custom', 
-                                     path=model_path)
+class RealSenseCamera:
+    """RealSense D435i 相机封装"""
     
-    def detect(self, image):
-        """
-        检测图像中的目标
-        """
-        results = self.model(image)
+    def __init__(self):
+        self.pipeline = rs.pipeline()
+        self.config = rs.config()
+        
+        # 配置流
+        self.config.enable_stream(rs.stream.depth, 1280, 720, rs.format.z16, 30)
+        self.config.enable_stream(rs.stream.color, 1920, 1080, rs.format.bgr8, 30)
+        self.config.enable_stream(rs.stream.inertial)
+        
+        # 启动
+        self.profile = self.pipeline.start(self.config)
+        
+        # 获取内参
+        depth_profile = rs.video_stream_profile(self.profile.get_stream(rs.stream.depth))
+        self.depth_intrinsics = depth_profile.get_intrinsics()
+        self.color_intrinsics = self.profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
+        
+        # 对齐器（深度对齐到彩色）
+        self.align = rs.align(rs.stream.color)
+    
+    def get_frames(self):
+        """获取一帧"""
+        frames = self.pipeline.wait_for_frames()
+        aligned_frames = self.align.process(frames)
+        
+        depth_frame = aligned_frames.get_depth_frame()
+        color_frame = aligned_frames.get_color_frame()
+        
+        depth_image = np.asanyarray(depth_frame.get_data())
+        color_image = np.asanyarray(color_frame.get_data())
+        
+        return color_image, depth_image
+    
+    def get_pointcloud(self, depth_image):
+        """深度图转点云"""
+        pc = rs.pointcloud()
+        points = pc.calculate(depth_image)
+        vertices = np.asanyarray(points.get_vertices())
+        # Nx3 数组
+        return vertices.view(np.float32).reshape(-1, 3)
+    
+    def stop(self):
+        self.pipeline.stop()
+
+# 使用示例
+camera = RealSenseCamera()
+color, depth = camera.get_frames()
+pointcloud = camera.get_pointcloud(depth)
+print(f"Color shape: {color.shape}")
+print(f"Depth shape: {depth.shape}")
+print(f"Pointcloud shape: {pointcloud.shape}")
+```
+
+---
+
+## 5.3.4 点云处理
+
+**点云**（Point Cloud）是 3D 空间中的一组点。
+
+**特点**：
+
+- **稀疏**——远处点少
+- **无序**——点的顺序不重要
+- **不规则**——密度不均
+
+**Open3D 库**：
+
+```python
+import open3d as o3d
+import numpy as np
+
+# 创建点云
+pcd = o3d.geometry.PointCloud()
+pcd.points = o3d.utility.Vector3dVector(pointcloud)
+
+# 可视化
+o3d.visualization.draw_geometries([pcd])
+
+# 降采样
+pcd_down = pcd.voxel_down_sample(voxel_size=0.01)  # 1cm 体素
+
+# 平面分割（地面）
+plane_model, inliers = pcd_down.segment_plane(
+    distance_threshold=0.02,
+    ransac_n=3,
+    num_iterations=1000
+)
+[a, b, c, d] = plane_model
+print(f"Plane equation: {a:.2f}x + {b:.2f}y + {c:.2f}z + {d:.2f} = 0")
+
+# 提取地面点和非地面点
+ground_cloud = pcd_down.select_by_index(inliers)
+obstacle_cloud = pcd_down.select_by_index(inliers, invert=True)
+```
+
+### 地形识别：可通行区域
+
+**核心问题**：判断前方地形能不能走。
+
+**方法 1：高度差检测**
+
+```python
+def is_walkable(pointcloud, voxel_size=0.05, height_diff_threshold=0.1):
+    """
+    检查点云是否可通行
+    基于高度差：相邻区域高度变化 > 0.1m = 不可通行
+    """
+    # 体素化
+    pcd = o3d.geometry.PointCloud()
+    pcd.points = o3d.utility.Vector3dVector(pointcloud)
+    pcd = pcd.voxel_down_sample(voxel_size=voxel_size)
+    
+    # 高度差统计
+    points = np.asarray(pcd.points)
+    min_height = points[:, 2].min() if len(points) > 0 else 0
+    max_height = points[:, 2].max() if len(points) > 0 else 0
+    
+    height_diff = max_height - min_height
+    
+    return height_diff < height_diff_threshold, height_diff
+```
+
+**方法 2：基于梯度的可通行性**
+
+```python
+def compute_walkability_map(pointcloud, grid_size=0.1):
+    """
+    计算可通行性栅格地图
+    """
+    # 1. 地面分割
+    pcd = o3d.geometry.PointCloud()
+    pcd.points = o3d.utility.Vector3dVector(pointcloud)
+    plane_model, inliers = pcd.segment_plane(0.02, 3, 1000)
+    normal = np.array(plane_model[:3])
+    
+    # 2. 计算点云的梯度
+    points = np.asarray(pcd.points)
+    heights = points[:, 2]
+    ground_z = -plane_model[3] / plane_model[2]  # 地面高度
+    
+    # 3. 栅格化
+    x_min, y_min = points[:, :2].min(axis=0)
+    x_max, y_max = points[:, :2].max(axis=0)
+    n_x = int((x_max - x_min) / grid_size)
+    n_y = int((y_max - y_min) / grid_size)
+    
+    walkable_map = np.zeros((n_x, n_y))
+    for point in points:
+        ix = int((point[0] - x_min) / grid_size)
+        iy = int((point[1] - y_min) / grid_size)
+        if 0 <= ix < n_x and 0 <= iy < n_y:
+            # 高度差
+            height_diff = abs(point[2] - ground_z)
+            if height_diff < 0.1:  # < 10cm 差
+                walkable_map[ix, iy] = 1.0
+            else:
+                walkable_map[ix, iy] = 0.0
+    
+    return walkable_map
+```
+
+---
+
+## 5.3.5 点云分割与目标检测
+
+**方法 1：欧几里得聚类（Euclidean Clustering）**
+
+```python
+def cluster_obstacles(pointcloud, cluster_distance=0.1):
+    """聚类得到独立障碍物"""
+    pcd = o3d.geometry.PointCloud()
+    pcd.points = o3d.utility.Vector3dVector(pointcloud)
+    
+    # DBSCAN 聚类
+    labels = np.array(pcd.cluster_dbscan(eps=cluster_distance, min_points=10))
+    
+    obstacles = []
+    for label in np.unique(labels):
+        if label == -1:  # 噪声
+            continue
+        cluster_indices = np.where(labels == label)[0]
+        cluster = pcd.select_by_index(cluster_indices)
+        
+        # 包围盒
+        bbox = cluster.get_axis_aligned_bounding_box()
+        obstacles.append({
+            'cluster': cluster,
+            'bbox': bbox,
+            'center': bbox.get_center(),
+            'extent': bbox.extent
+        })
+    
+    return obstacles
+```
+
+**方法 2：基于深度学习的检测**
+
+**YOLO 在四足机器人上**：
+
+```python
+import torch
+from ultralytics import YOLO
+
+class YOLODetector:
+    """YOLO 目标检测器"""
+    
+    def __init__(self, model_path="yolov8n.pt"):
+        self.model = YOLO(model_path)
+    
+    def detect(self, color_image):
+        """检测障碍物"""
+        results = self.model(color_image, verbose=False)
         
         detections = []
-        for det in results.xyxy[0]:
-            x1, y1, x2, y2, conf, cls = det
-            detections.append({
-                'bbox': [x1, y1, x2, y2],
-                'confidence': conf,
-                'class': int(cls)
-            })
+        for result in results:
+            boxes = result.boxes
+            for box in boxes:
+                cls = int(box.cls[0])
+                conf = float(box.conf[0])
+                xyxy = box.xyxy[0].cpu().numpy()
+                
+                if cls in [0, 1, 2, 3, 5, 7]:  # person, bicycle, car, motorbike, bus, truck
+                    detections.append({
+                        'class': cls,
+                        'confidence': conf,
+                        'bbox': xyxy
+                    })
         
         return detections
 ```
 
-## 地形分析
+---
 
-### 可通行性评估
+## 5.3.6 视觉策略：End-to-End 控制
 
-```python
-class TerrainAnalyzer:
-    def __init__(self):
-        self.height_threshold = 0.05  # 5cm
-        self.slope_threshold = 15     # 15度
-    
-    def analyze_terrain(self, depth_image, camera_intrinsics):
-        """
-        分析地形可通行性
-        """
-        # 深度图转点云
-        point_cloud = depth_to_pointcloud(depth_image, camera_intrinsics)
-        
-        # 计算局部高度图
-        height_map = compute_height_map(point_cloud)
-        
-        # 计算坡度
-        slope_map = compute_slope(height_map)
-        
-        # 可通行性判断
-        traversable = (height_map < self.height_threshold) & \
-                     (slope_map < self.slope_threshold)
-        
-        return {
-            'height_map': height_map,
-            'slope_map': slope_map,
-            'traversable': traversable
-        }
+**传统范式**（SLAM + 规划）：
+
+```
+相机 → SLAM → 地图 → 规划 → 控制
 ```
 
-## 视觉 SLAM
+**问题**：
 
-### ORB-SLAM3 集成
+- 模块多，调试难
+- 累计误差
+- 实时性差
 
-```python
-class VisualSLAM:
-    def __init__(self):
-        self.slam = cv2.SLAM_create(cv2.SLAM_ORBSLAM3)
-        self.map_points = []
-    
-    def process_frame(self, image, timestamp):
-        """
-        处理单帧图像
-        """
-        pose = self.slam.track(image, timestamp)
-        
-        if self.slam.is_keyframe():
-            # 提取地图点
-            new_points = self.slam.get_map_points()
-            self.map_points.extend(new_points)
-        
-        return pose
-    
-    def get_trajectory(self):
-        """获取相机轨迹"""
-        return self.slam.get_trajectory()
+**端到端范式**（End-to-End）：
+
+```
+相机 + 关节状态 → 神经网络 → 控制命令
 ```
 
-## 端到端视觉导航
+**优势**：
 
-### 基于 Transformer 的导航
+- 端到端优化
+- 简单
+- 实时
+
+**劣势**：
+
+- 黑盒
+- 难解释
+- 需要大量数据
+
+### 视觉策略网络结构
+
+**经典结构**（RMA, 2021）：
+
+```
+┌─────────────┐
+│  RGB + Depth │
+└──────┬──────┘
+       ↓
+┌─────────────┐
+│  CNN Encoder │  ← 视觉编码（ResNet-18）
+└──────┬──────┘
+       ↓ 视觉特征
+┌─────────────┐
+│  MLP / LSTM │  ← 策略
+└──────┬──────┘
+       ↓
+┌─────────────┐
+│   Actions   │  ← 12 维关节目标
+└─────────────┘
+```
+
+**实现**：
 
 ```python
-import torch.nn as nn
-
-class VisualNavigationPolicy(nn.Module):
-    def __init__(self):
+class VisionPolicy(nn.Module):
+    """视觉策略网络"""
+    
+    def __init__(self, obs_dim, action_dim, image_shape=(3, 64, 64)):
         super().__init__()
         
-        # 视觉编码器 (ViT)
-        self.vision_encoder = ViT(
-            image_size=224,
-            patch_size=16,
-            dim=768,
-            depth=12,
-            heads=12
-        )
-        
-        # 导航 Transformer
-        self.navigator = nn.TransformerDecoder(
-            d_model=768,
-            nhead=8,
-            num_layers=6
-        )
-        
-        # 动作头
-        self.action_head = nn.Sequential(
-            nn.Linear(768, 256),
+        # 视觉编码器（ResNet-18 简化版）
+        self.encoder = nn.Sequential(
+            nn.Conv2d(3, 32, kernel_size=8, stride=4, padding=2),
             nn.ReLU(),
-            nn.Linear(256, 3)  # [vx, vy, angular_vel]
+            nn.Conv2d(32, 64, kernel_size=4, stride=2, padding=1),
+            nn.ReLU(),
+            nn.Conv2d(64, 64, kernel_size=3, stride=1, padding=1),
+            nn.ReLU(),
+            nn.AdaptiveAvgPool2d((4, 4)),
+            nn.Flatten(),
+        )
+        
+        # 测试 encoder 输出维度
+        with torch.no_grad():
+            test_input = torch.zeros(1, *image_shape)
+            encoder_output = self.encoder(test_input)
+            self.encoder_output_dim = encoder_output.shape[-1]
+        
+        # 策略网络
+        self.policy = nn.Sequential(
+            nn.Linear(self.encoder_output_dim + obs_dim, 256),
+            nn.ELU(),
+            nn.Linear(256, 128),
+            nn.ELU(),
+            nn.Linear(128, action_dim),
         )
     
-    def forward(self, images, goal):
+    def forward(self, image, proprio):
         """
         参数:
-            images: [B, T, C, H, W] 图像序列
-            goal: [B, 3] 目标位置
-        返回:
-            actions: [B, 3] 动作指令
+            image: (batch, 3, 64, 64)
+            proprio: (batch, obs_dim) 本体感觉
         """
-        # 编码视觉特征
-        visual_features = self.vision_encoder(images)
+        # 编码图像
+        visual_features = self.encoder(image)
         
-        # 融合目标信息
-        features = self.navigator(visual_features, goal)
+        # 拼接
+        combined = torch.cat([visual_features, proprio], dim=-1)
         
         # 输出动作
-        actions = self.action_head(features)
+        action = self.policy(combined)
         
-        return actions
+        return action
 ```
 
-## 多模态融合
+### RMA（Rapid Motor Adaptation）
+
+**核心思想**——把视觉特征作为上下文编码器：
+
+**两阶段**：
+
+1. **第一阶段**——用 teacher policy（已知环境参数）训练 student policy
+2. **第二阶段**——固定 student policy 的策略部分，训练 encoder 推断环境参数
+
+**RMA 结构**：
 
 ```
-┌─────────────────────────────────────────┐
-│           多模态感知系统                  │
-├─────────────────────────────────────────┤
-│  ┌─────────┐  ┌─────────┐  ┌─────────┐ │
-│  │  RGB    │  │  Depth  │  │  IMU    │ │
-│  │ 图像    │  │ 深度图  │  │ 惯性数据│ │
-│  └────┬────┘  └────┬────┘  └────┬────┘ │
-│       └─────────────┼─────────────┘      │
-│                     ▼                    │
-│            ┌─────────────┐                │
-│            │  特征融合层  │                │
-│            │ (Transformer)│               │
-│            └──────┬──────┘               │
-│                   ▼                      │
-│            ┌─────────────┐               │
-│            │  场景理解   │                │
-│            │  目标检测   │                │
-│            │  地形分析   │                │
-│            └─────────────┘               │
-└─────────────────────────────────────────┘
+环境参数 (真实) → teacher policy → 第一阶段
+                          ↓
+        encoder 训练成推断 env_param
+                          ↓
+        encoder 输出 env_param_est
+                          ↓
+        student policy 用 env_param_est → 第二阶段
 ```
 
-<Cards>
-  <Card title="YOLO" href="#">
-    实时目标检测
-  </Card>
-  <Card title="OpenVSLAM" href="#">
-    开源视觉 SLAM
-  </Card>
-  <Card title="Segment Anything" href="#">
-    通用图像分割
-  </Card>
-</Cards>
+**OpenDoge V2.0 适合用 RMA**——适应不同地面摩擦。
 
 ---
 
-> 📚 下一步: [实战项目](/docs/06-projects)
+## 5.3.7 视觉策略训练要点
+
+### 数据增强（Data Augmentation）
+
+```python
+class VisualAugmentation:
+    """视觉数据增强"""
+    
+    def __init__(self):
+        self.color_jitter = T.ColorJitter(
+            brightness=0.3, contrast=0.3, saturation=0.3, hue=0.1
+        )
+        self.random_crop = T.RandomCrop(64, padding=4)
+        self.random_erasing = T.RandomErasing(p=0.5, scale=(0.02, 0.2))
+    
+    def __call__(self, image):
+        # 随机色彩抖动
+        image = self.color_jitter(image)
+        # 随机裁剪
+        image = self.random_crop(image)
+        # 随机擦除
+        image = self.random_erasing(image)
+        return image
+```
+
+### 域随机化（Domain Randomization）
+
+```python
+class VisualDomainRandomization:
+    """视觉域随机化"""
+    
+    def randomize_lighting(self, image):
+        """随机光照"""
+        # 随机亮度
+        brightness = np.random.uniform(0.7, 1.3)
+        image = np.clip(image * brightness, 0, 255).astype(np.uint8)
+        
+        # 随机对比度
+        contrast = np.random.uniform(0.7, 1.3)
+        mean = image.mean()
+        image = np.clip((image - mean) * contrast + mean, 0, 255).astype(np.uint8)
+        
+        return image
+    
+    def add_noise(self, depth):
+        """深度图加噪"""
+        noise = np.random.normal(0, 5, depth.shape)  # 5mm 标准差
+        depth = np.clip(depth + noise, 0, 65535).astype(np.uint16)
+        return depth
+    
+    def randomize_camera(self):
+        """随机相机位置"""
+        # 训练时随机化相机高度、倾斜角度
+        cam_height = np.random.uniform(0.15, 0.30)
+        cam_tilt = np.random.uniform(-15, 15)  # 度
+        return cam_height, cam_tilt
+```
+
+---
+
+## 5.3.8 视觉 SLAM 简介
+
+**视觉 SLAM**（Visual SLAM）= 用视觉重建环境地图 + 定位。
+
+**主流框架**：
+
+| 框架 | 类型 | 特点 |
+|------|------|------|
+| ORB-SLAM3 | 单目/双目/RGBD | 经典、稳定 |
+| VINS-Mono | 单目 + IMU | 紧耦合、轻量 |
+| RTAB-Map | RGBD | 大规模回环 |
+| LIO-SAM | LiDAR + IMU | 高精度 |
+
+**OpenDoge V1.0 暂不需要 SLAM**——只关心局部感知。
+
+**ORB-SLAM3 调用示例**：
+
+```python
+import subprocess
+import time
+
+def start_orb_slam3(rgb_topic, depth_topic):
+    """启动 ORB-SLAM3 ROS 节点"""
+    # 调用 ORB-SLAM3 可执行文件
+    process = subprocess.Popen([
+        '/path/to/ORB_SLAM3/RGBD',
+        '/path/to/ORBvoc.txt',
+        '/path/to/Realsense.yaml',
+        'false'  # 不回显
+    ])
+    return process
+```
+
+---
+
+## 5.3.9 障碍物检测与绕行
+
+**完整流程**：
+
+```python
+class ObstacleAvoidance:
+    """障碍物检测 + 绕行"""
+    
+    def __init__(self, policy):
+        self.policy = policy  # 基础步态策略
+        self.depth_buffer = []
+        self.buffer_size = 5
+    
+    def detect_obstacle(self, depth_image):
+        """检测前方障碍物"""
+        # 1. 中间区域（机器人前方 1m × 1m）
+        h, w = depth_image.shape
+        center_region = depth_image[h//3:2*h//3, w//3:2*w//3]
+        
+        # 2. 最小深度
+        min_depth = center_region[center_region > 0].min() if (center_region > 0).any() else 65535
+        min_depth_m = min_depth * 0.001  # 转换为米
+        
+        return min_depth_m
+    
+    def select_action(self, obs, depth_image):
+        """选择动作"""
+        # 1. 检测障碍物
+        min_depth = self.detect_obstacle(depth_image)
+        
+        # 2. 决策
+        if min_depth < 0.4:
+            # 障碍物太近，停止
+            return np.zeros(12)  # 零动作 = 保持当前姿态
+        elif min_depth < 0.8:
+            # 接近障碍物，减速
+            obs['commands'][0] *= 0.3  # 线速度减小到 30%
+        
+        # 3. 基础策略
+        return self.policy(obs)
+```
+
+---
+
+## 5.3.10 视觉在四足机器人中的实战
+
+**OpenDoge V2.0 视觉集成**：
+
+**硬件**：
+
+```
+┌─────────────────────────────────────┐
+│  RealSense D435i  × 1              │  ← 头部前向
+│  RK3588 主控                         │
+│  IMU 姿态补偿                         │
+└─────────────────────────────────────┘
+```
+
+**软件栈**：
+
+```
+相机驱动 (realsense2_ros)
+  ↓
+点云 (PointCloud2 消息)
+  ↓
+地面分割 (PCL/Open3D)
+  ↓
+可通行性图 (OccupancyGrid)
+  ↓
+步态规划 / 绕行决策
+  ↓
+底层控制
+```
+
+**训练**：
+
+- 仿真里用域随机化（光照、纹理、相机位置）
+- 仿真 + 真机混合训练
+- 用 RMA 适应环境
+
+---
+
+## 5.3.11 常见问题排查
+
+### Q1：深度图全黑
+
+**原因**：
+
+- 红外光被遮挡（透明物体、强反射面）
+- 相机太近或太远（< 0.3m 或 > 3m）
+- 强光环境（户外阳光）
+
+**排查**：
+
+```python
+# 1. 检查深度图
+print("Depth min:", depth_image.min(), "max:", depth_image.max())
+
+# 2. 调整参数
+config.enable_stream(rs.stream.depth, 1280, 720, rs.format.z16, 30)
+pipeline.set_active_profile(config)
+
+# 3. 用红外模式（户外）
+# 户外阳光太强时，用滤光片
+```
+
+### Q2：点云空洞（被反射）
+
+**原因**：红外光被吸收（黑色物体、玻璃）
+
+**解法**：
+
+- 用双目立体相机（ZED）
+- 多视角融合
+- 概率占据地图
+
+### Q3：视觉策略在真机失效
+
+**原因**：Sim2Real 视觉 gap（光照、纹理、相机内参）
+
+**解法**：
+
+- **域随机化**——光照、纹理随机
+- **真实图片**——少量真机数据微调
+- **预训练**——ImageNet 预训练 encoder
+
+### Q4：相机标定不准
+
+**原因**：内参不准确
+
+**解法**：
+
+```python
+# 重新标定
+import pyrealsense2 as rs
+
+pipeline = rs.pipeline()
+config = rs.config()
+config.enable_stream(rs.stream.depth, 1280, 720, rs.format.z16, 30)
+profile = pipeline.start(config)
+
+# 运行 ROS 标定工具
+# rosrun camera_calibration cameracalibrator.py ...
+```
+
+### Q5：处理延迟太大
+
+**原因**：点云处理慢
+
+**解法**：
+
+- 降低点云分辨率
+- 异步处理
+- 用 GPU 加速
+
+---
+
+## 5.3.12 资源推荐
+
+**OpenDoge V2.0 学员推荐阅读**：
+
+| 资源 | 内容 | 优先级 |
+|------|------|--------|
+| Open3D 文档 | 点云处理 | ⭐⭐⭐ |
+| PyRealSense2 文档 | 相机 SDK | ⭐⭐⭐ |
+| ORB-SLAM3 论文 | 视觉 SLAM | ⭐⭐ |
+| RMA 论文 | 快速适应性 | ⭐⭐ |
+| YOLOv8 文档 | 目标检测 | ⭐⭐ |
+| PC-Flow 论文 | 端到端视觉 | ⭐ |
+
+**开源项目**：
+
+- `IntelRealSense/librealsense`
+- `isl-org/Open3D`
+- `UZ-SLAMLab/ORB_SLAM3`
+- `OpenRobotLab/RMA`
+- `ultralytics/ultralytics`
+
+---
+
+## 本章小结
+
+这一章我们深入了视觉感知：
+
+1. **深度相机原理**——D435i、D455、ZED 对比
+2. **RealSense SDK**——Python 数据流、点云获取
+3. **点云处理**——Open3D、地面分割、聚类
+4. **可通行性地图**——高度差检测、栅格地图
+5. **目标检测**——欧几里得聚类、YOLO
+6. **视觉策略**——End-to-End 神经网络
+7. **RMA**——快速适应环境参数
+8. **数据增强**——光照、噪声、相机位置
+9. **视觉 SLAM**——ORB-SLAM3 简介
+10. **障碍物绕行**——完整流程
+11. **OpenDoge V2.0 集成**——硬件+软件栈
+12. **5 个常见问题**——黑图、空洞、Sim2Real、标定、延迟
+13. **资源推荐**
+
+下一章 [5.4 训练调优与部署](/docs/05-ai/training-tuning) 我们会讲训练调优——怎么让 RL 训练跑得更快更稳，最后做 Sim2Real 部署。

@@ -3,6 +3,11 @@
   "description": "快速了解大狗项目并搭建开发环境",
   "pages": [
     "index",
+    "industry-panorama",
+    "knowledge-map",
+    "learning-path",
+    "project-selection",
+    "toolchain-prep",
     "project-overview",
     "environment-setup",
     "first-run"

@@ -3,6 +3,7 @@
   "description": "机械结构、电机选型、传感器配置与电路设计",
   "pages": [
     "index",
+    "hardware-architecture",
     "mechanical-design",
     "actuators",
     "sensors"

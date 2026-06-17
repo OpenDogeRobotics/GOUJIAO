@@ -1,197 +1,714 @@
 ---
-title: 强化学习
-description: 学习如何使用强化学习训练机器人行走、避障和完成复杂任务
+title: 强化学习基础
+description: MDP、PPO 算法、奖励函数设计、域随机化——让狗子"自己学会走"
 ---
 
-# 强化学习 🎯
+# 强化学习基础 🎓
 
-强化学习（Reinforcement Learning）是让机器人通过试错学习最优行为的强大工具。
+## 这一章在干嘛
 
-## 基础概念
+前 4 章你学了硬件/软件/控制——这些都是"工程师设计规则让狗子动"。这一章进入 AI 篇，**让狗子自己学会动**。
 
-### MDP 框架
+读完这一章你应该得到：
 
-强化学习基于马尔可夫决策过程（MDP）：
+1. **理解强化学习的基本框架**——MDP、策略、价值、回报
+2. **掌握 PPO 算法**——OpenDoge 默认用的算法
+3. **会设计奖励函数**——这是 RL 训练的核心
+4. **理解域随机化的必要性**——让策略能迁移到真机
+
+---
+
+## 5.1.1 为什么四足机器人适合 RL
+
+**传统控制的局限**：
+
+- 复杂地形 → 难以手工设计规则
+- 多接触动力学 → 求解器开销大
+- 扰动适应性 → 调参耗时
+
+**RL 的优势**：
+
+- **自动学**——给定奖励函数，策略自己学
+- **非线性拟合**——神经网络能逼近任意复杂函数
+- **泛化能力**——域随机化让策略适应多种场景
+- **硬件成本下降**——一张 RTX 4090 就能训练
+
+**OpenDoge V1.0 默认范式**——HIMLoco（PPO + LSTM），无需 MPC/WBC。
+
+---
+
+## 5.1.2 强化学习基本框架
+
+**RL 三要素**：
+
+1. **环境（Environment）**——机器狗 + 物理仿真
+2. **智能体（Agent）**——策略网络
+3. **奖励（Reward）**——告诉智能体什么好什么不好
+
+**RL 流程**：
 
 ```
-M = (S, A, P, R, γ)
+环境 ──(obs)──> 智能体
+                  │
+                  ↓
+              策略网络
+                  │
+                  ↓
+              action (12 维关节位置)
+                  │
+                  ↓
+环境 <──(reward)── 物理仿真
 ```
 
-- S: 状态空间
-- A: 动作空间
-- P: 转移概率
-- R: 奖励函数
-- γ: 折扣因子
+### 马尔可夫决策过程（MDP）
 
-### 四足机器人 RL 要素
+**MDP** = (S, A, P, R, γ)
 
-```python
-# 状态空间 (State Space)
-state = {
-    'base_angular_velocity': 3D,      # 机身角速度
-    'base_orientation': 4D,            # 机身姿态 (四元数)
-    'joint_positions': 12D,          # 关节位置
-    'joint_velocities': 12D,          # 关节速度
-    'previous_actions': 12D,         # 上一步动作
-    'command': 3D                      # 目标速度指令
-}
+- **S**（State）：状态空间
+- **A**（Action）：动作空间
+- **P**：状态转移概率 $P(s'|s, a)$
+- **R**：奖励函数 $R(s, a)$
+- **γ**：折扣因子（通常 0.99）
 
-# 动作空间 (Action Space)
-action = {
-    'joint_target_positions': 12D     # 目标关节位置
-}
+**OpenDoge 的 MDP 定义**：
+
+- **S**：45 维观测（关节位置/速度、IMU、命令）
+- **A**：12 维目标关节位置偏移
+- **P**：Isaac Gym 物理仿真（固定）
+- **R**：复合奖励函数（见 5.1.4）
+- **γ**：0.99
+
+### 策略与价值
+
+**策略** $\pi(a|s)$：状态到动作的映射
+
+**价值** $V^\pi(s) = E[\sum_{'{'}t=0{'}'}^\infty \gamma^t r_t | s_0 = s, \pi]$：从状态 s 出发，遵循策略 π 能获得的累计回报
+
+**Q 函数** $Q^\pi(s, a) = E[\sum_{'{'}t=0{'}'}^\infty \gamma^t r_t | s_0 = s, a_0 = a, \pi]$：在状态 s 采取动作 a 后遵循策略 π 能获得的累计回报
+
+**优势** $A(s, a) = Q(s, a) - V(s)$：动作 a 比平均好多少
+
+---
+
+## 5.1.3 PPO 算法
+
+**PPO**（Proximal Policy Optimization）是 OpenAI 2017 年提出的**最主流**的策略梯度算法。
+
+**核心思想**——限制策略更新幅度：
+
+$$
+L^{'{'}CLIP{'}'}(\theta) = \mathbb{'{'}E{'}'}_t \left[ \min\left( r_t(\theta) A_t, \text{'{'}clip{'}'}(r_t(\theta), 1-\epsilon, 1+\epsilon) A_t \right) \right]
+$$
+
+其中 $r_t(\theta) = \frac{'{'}\pi_\theta(a_t|s_t){'}'}{'{'}\pi_{'{'}\theta_{'{'}old{'}'}{'}'}(a_t|s_t){'}'}$ 是新旧策略的概率比。
+
+**为什么用 clip**：
+
+- 如果 $r_t > 1+\epsilon$，说明新策略在加强这个动作——clip 掉超出部分
+- 如果 $r_t < 1-\epsilon$，说明新策略在削弱这个动作——clip 掉超出部分
+- 限制每次更新幅度，避免策略崩溃
+
+**PPO 的完整损失**：
+
+$$
+L^{'{'}PPO{'}'} = L^{'{'}CLIP{'}'} - c_1 L^{'{'}VF{'}'} + c_2 S[\pi_\theta](s_t)
+$$
+
+- $L^{'{'}CLIP{'}'}$：策略损失
+- $L^{'{'}VF{'}'}$：价值函数损失（均方误差）
+- $S[\pi_\theta](s_t)$：熵正则（鼓励探索）
+
+**典型超参数**：
+
+| 参数 | 典型值 | 说明 |
+|------|--------|------|
+| clip ε | 0.2 | clip 范围 |
+| value loss coef $c_1$ | 0.5 | 价值损失权重 |
+| entropy coef $c_2$ | 0.01 | 熵权重 |
+| learning rate | 1e-3 → 3e-4（衰减）| 学习率 |
+| batch size | 4096 (envs) × 24 (steps) | 批量大小 |
+| epochs | 4 | 每批训练轮数 |
+| discount γ | 0.99 | 折扣因子 |
+| GAE λ | 0.95 | GAE 参数 |
+
+### PPO 训练流程
+
 ```
+初始化策略网络 π_θ 和价值网络 V_φ
+初始化环境（n 个并行实例）
 
-## 奖励函数设计
-
-### 基础奖励项
-
-```python
-def compute_reward(state, action, next_state):
-    reward = 0.0
+for iteration = 1, 2, ...:
+    # 1. 收集数据
+    for t = 1, T:
+        a_t ~ π_θ(·|s_t)
+        s_{t+1}, r_t = env.step(a_t)
     
-    # 跟踪速度指令
-    velocity_error = np.linalg.norm(
-        state['base_linear_velocity'] - state['command']
+    # 2. 计算回报和优势
+    for t = T, T-1, ..., 1:
+        R_t = r_t + γ R_{t+1}
+        A_t = Σ (γλ)^(t'-t) δ_{t'}  # GAE
+        δ_t = r_t + γ V(s_{t+1}) - V(s_t)
+    
+    # 3. 更新策略和价值网络
+    for epoch = 1, K:
+        L = L^{PPO}(θ, φ, A, R, s, a)
+        θ, φ = θ, φ - α ∇L
+    
+    # 4. 保存 checkpoint
+    if iteration % save_interval == 0:
+        save_model(θ, iteration)
+```
+
+### PPO 实战：OpenDoge 训练栈
+
+**OpenDoge_train 用 HIMLoco 实现 PPO**：
+
+```python
+# OpenDoge_train/rsl_rl/rsl_rl/algorithms/ppo.py
+
+class PPO:
+    """HIMLoco 风格的 PPO"""
+    
+    def __init__(self, env, cfg):
+        self.env = env
+        self.cfg = cfg
+        
+        # 策略网络（带 LSTM）
+        self.actor_critic = HIMActorCritic(
+            obs_dim=env.obs_dim,
+            action_dim=env.action_dim,
+            hidden_dims=cfg.actor_hidden_dims,
+            lstm_hidden_size=cfg.lstm_hidden_size,
+        )
+        
+        # 优化器
+        self.optimizer = torch.optim.Adam(
+            self.actor_critic.parameters(),
+            lr=cfg.learning_rate,
+        )
+    
+    def update(self, rollouts):
+        """PPO 更新"""
+        # 1. 计算优势（GAE）
+        advantages = self.compute_gae(rollouts)
+        
+        # 2. 多轮训练
+        for epoch in range(self.cfg.num_epochs):
+            for batch in rollouts.get_batches():
+                # 前向传播
+                actions, log_probs, values, entropy = \
+                    self.actor_critic.act(batch.obs, batch.hidden)
+                
+                # 重要性采样比
+                ratio = torch.exp(log_probs - batch.log_probs)
+                
+                # PPO clip 损失
+                surr1 = ratio * batch.advantages
+                surr2 = torch.clamp(
+                    ratio, 1 - self.cfg.clip_param, 1 + self.cfg.clip_param
+                ) * batch.advantages
+                policy_loss = -torch.min(surr1, surr2).mean()
+                
+                # 价值损失
+                value_loss = (values - batch.returns).pow(2).mean()
+                
+                # 熵正则
+                entropy_loss = entropy.mean()
+                
+                # 总损失
+                loss = (policy_loss
+                        + self.cfg.value_loss_coef * value_loss
+                        - self.cfg.entropy_coef * entropy_loss)
+                
+                # 反向传播
+                self.optimizer.zero_grad()
+                loss.backward()
+                self.optimizer.step()
+```
+
+---
+
+## 5.1.4 奖励函数设计
+
+**奖励函数是 RL 训练的核心**——奖励设计错了，再好的算法也没用。
+
+### 奖励函数设计原则
+
+1. **稀疏 vs 稠密**——稠密奖励（每个 step 都有）训练更快
+2. **目标对齐**——奖励直接反映任务目标
+3. **可微性**——奖励变化要平滑
+4. **尺度统一**——各项奖励的数值范围要接近（避免被某一项主导）
+5. **惩罚明确**——不希望的行为要给负奖励
+
+### OpenDoge 典型奖励函数
+
+```python
+# OpenDoge_train/legged_gym/envs/opendoge/opendoge_config.py
+class OpendogeRewards:
+    def __init__(self):
+        # === 任务奖励 ===
+        self.tracking_lin_vel = 1.5      # 线速度跟踪（xy）
+        self.tracking_ang_vel = 0.5      # 角速度跟踪（yaw）
+        
+        # === 正则化 ===
+        self.lin_vel_z = -2.0           # 抑制垂直速度（防止跳跃）
+        self.ang_vel_xy = -0.05         # 抑制横滚/俯仰角速度
+        self.flat_orientation = -2.0     # 保持躯干水平
+        self.base_height = -10.0        # 保持 base 在目标高度
+        
+        # === 能量效率 ===
+        self.torques = -0.00001          # 惩罚力矩（鼓励节能）
+        self.dof_vel = -0.0001           # 惩罚关节速度
+        self.dof_acc = -2.5e-7           # 惩罚关节加速度
+        self.action_rate = -0.01         # 惩罚动作变化率
+        
+        # === 安全性 ===
+        self.collision = -1.0            # 碰撞惩罚
+        self.termination = -200.0        # 提前终止惩罚
+        self.feet_air_time = 1.0         # 腾空时间奖励（步态自然度）
+        self.feet_contact_forces = -0.01 # 惩罚过大接触力
+        
+        # === 步态引导 ===
+        self.tracking_contacts_shaped_force = 0.0  # 可选：HIMLoco 风格接触奖励
+```
+
+### 奖励项详解
+
+**1. 任务奖励（Tracking）**
+
+```python
+def reward_tracking_lin_vel(self):
+    """线速度跟踪奖励"""
+    # 误差
+    lin_vel_error = torch.sum(
+        torch.square(self.commands[:, :2] - self.base_lin_vel[:, :2]),
+        dim=1
     )
-    reward += -1.0 * velocity_error
-    
-    # 保持直立
-    orientation_penalty = (1 - state['base_orientation'][3])**2
-    reward += -0.5 * orientation_penalty
-    
-    # 关节力矩惩罚（节能）
-    torque_penalty = np.sum(action**2)
-    reward += -0.001 * torque_penalty
-    
-    # 足部打滑惩罚
-    slip_penalty = np.sum(state['foot_slip_velocities']**2)
-    reward += -0.5 * slip_penalty
-    
-    # 存活奖励
-    reward += 1.0
-    
-    return reward
+    # 用 exp(-k * error) 平滑
+    return torch.exp(-lin_vel_error / self.cfg.tracking_sigma)
 ```
 
-## PPO 算法实现
+**为什么用 exp 而不是直接 -error**：
 
-Proximal Policy Optimization (PPO) 是目前最常用的 RL 算法之一。
+- exp 鼓励"接近"目标，对小误差奖励递增
+- 直接 -error 在大误差时梯度太大
+- 训练更稳定
+
+**2. 姿态奖励（Orientation）**
 
 ```python
-import torch
-import torch.nn as nn
-import torch.optim as optim
-
-class ActorCritic(nn.Module):
-    def __init__(self, state_dim, action_dim):
-        super().__init__()
-        
-        # 共享特征提取
-        self.shared = nn.Sequential(
-            nn.Linear(state_dim, 256),
-            nn.ReLU(),
-            nn.Linear(256, 256),
-            nn.ReLU()
-        )
-        
-        # 策略网络 (Actor)
-        self.actor = nn.Sequential(
-            nn.Linear(256, 256),
-            nn.ReLU(),
-            nn.Linear(256, action_dim),
-            nn.Tanh()  # 输出 [-1, 1]
-        )
-        
-        # 价值网络 (Critic)
-        self.critic = nn.Sequential(
-            nn.Linear(256, 256),
-            nn.ReLU(),
-            nn.Linear(256, 1)
-        )
-    
-    def forward(self, state):
-        features = self.shared(state)
-        action_mean = self.actor(features)
-        value = self.critic(features)
-        return action_mean, value
-
-class PPOAgent:
-    def __init__(self, state_dim, action_dim):
-        self.policy = ActorCritic(state_dim, action_dim)
-        self.optimizer = optim.Adam(self.policy.parameters(), lr=3e-4)
-        
-        self.clip_epsilon = 0.2
-        self.value_loss_coef = 0.5
-        self.entropy_coef = 0.01
-    
-    def compute_ppo_loss(self, states, actions, old_log_probs, 
-                         advantages, returns):
-        action_means, values = self.policy(states)
-        
-        # 计算新策略的对数概率
-        dist = torch.distributions.Normal(action_means, 0.1)
-        log_probs = dist.log_prob(actions).sum(dim=-1)
-        
-        # PPO 裁剪目标
-        ratio = torch.exp(log_probs - old_log_probs)
-        surr1 = ratio * advantages
-        surr2 = torch.clamp(ratio, 1 - self.clip_epsilon, 
-                            1 + self.clip_epsilon) * advantages
-        policy_loss = -torch.min(surr1, surr2).mean()
-        
-        # 价值损失
-        value_loss = nn.MSELoss()(values.squeeze(), returns)
-        
-        # 熵奖励（鼓励探索）
-        entropy = dist.entropy().mean()
-        
-        total_loss = (policy_loss + 
-                     self.value_loss_coef * value_loss - 
-                     self.entropy_coef * entropy)
-        
-        return total_loss
+def reward_orientation(self):
+    """保持躯干水平"""
+    # 投影重力到 base 坐标系
+    gravity = self.projected_gravity  # 3D
+    # 理想：重力应该在 -z 方向
+    return torch.sum(torch.square(gravity[:, :2]), dim=1)
 ```
 
-## 仿真到现实 (Sim-to-Real)
-
-### 域随机化
+**3. 能量奖励（Energy）**
 
 ```python
-def domain_randomization(env):
-    """在训练时随机化环境参数"""
-    env.set_mass(random.uniform(0.8, 1.2) * base_mass)
-    env.set_friction(random.uniform(0.5, 1.5) * base_friction)
-    env.set_motor_strength(random.uniform(0.9, 1.1) * base_strength)
-    env.set_ground_texture(random.choice(textures))
-    return env
+def reward_torques(self):
+    """惩罚力矩"""
+    return torch.sum(torch.square(self.torques), dim=1)
+
+def reward_dof_vel(self):
+    """惩罚关节速度"""
+    return torch.sum(torch.square(self.dof_vel), dim=1)
 ```
 
-### 课程学习
+**4. 步态奖励（Gait）**
 
 ```python
-def curriculum_learning(episode):
-    """逐渐增加任务难度"""
-    if episode < 100:
-        return {'max_speed': 0.5, 'terrain': 'flat'}
-    elif episode < 500:
-        return {'max_speed': 1.0, 'terrain': 'rough'}
-    else:
-        return {'max_speed': 2.0, 'terrain': 'obstacles'}
+def reward_feet_air_time(self):
+    """奖励合理的腾空时间"""
+    # 期望 0.3-0.5s 腾空时间
+    air_time = self.last_contacts_time  # 距离上次接触的时间
+    in_range = (air_time > 0.3) & (air_time < 0.5)
+    return in_range.float()
 ```
 
-<Cards>
-  <Card title="Isaac Sim" href="#">
-    NVIDIA 的高性能仿真平台，适合大规模 RL 训练
-  </Card>
-  <Card title="PyBullet" href="#">
-    轻量级仿真器，适合快速原型验证
-  </Card>
-  <Card title="MuJoCo" href="#">
-    高精度物理仿真，适合研究
-  </Card>
-</Cards>
+### 奖励调试经验
+
+**问题 1：狗子学会作弊**
+
+**症状**：策略"抖动"关节但不动 base（通过 joint velocity 来"快速"满足关节速度约束）
+
+**解法**：
+- 加 `dof_acc` 惩罚
+- 减小 `dof_vel` 权重
+- 加 `action_rate` 惩罚
+
+**问题 2：狗子不愿意走**
+
+**症状**：策略学出来"原地不动"——站着不摔倒有奖励，但走起来摔倒也有惩罚
+
+**解法**：
+- 大幅加大 `tracking_lin_vel` 权重（5.0+）
+- 加 `stand_still` 惩罚（不走路反而扣分）
+- 减小 `termination` 惩罚（不要吓退探索）
+
+**问题 3：狗子走路抽搐**
+
+**症状**：步态看起来"一卡一卡的"
+
+**解法**：
+- 加 `action_rate` 惩罚（鼓励动作平滑）
+- 减小 `tracking_lin_vel` 权重
+- 加大 `feet_air_time` 权重
+
+**问题 4：狗子摔倒得不到反馈**
+
+**症状**：策略不知道"什么时候算摔倒"
+
+**解法**：
+- 加 `termination` 惩罚（提前终止时给大负奖励）
+- 设定 termination 条件（base 太低、关节超出限位）
 
 ---
 
-> 📚 下一步: [模仿学习](/docs/05-ai/imitation-learning)
+## 5.1.5 域随机化（Domain Randomization）
+
+**核心思想**：训练时故意加入各种随机化，让策略学会"应对任何情况"。
+
+**OpenDoge V1.0 的域随机化清单**：
+
+```python
+# OpenDoge_train/legged_gym/envs/opendoge/opendoge_config.py
+class OpendogeDomainRand:
+    def __init__(self):
+        # 物理参数随机化
+        self.randomize_friction = True
+        self.friction_range = [0.5, 1.25]
+        
+        self.randomize_base_mass = True
+        self.added_mass_range = [-1.0, 3.0]  # 1-4 kg
+        
+        self.randomize_base_com = True
+        self.added_com_range = [-0.05, 0.05]
+        
+        # 电机参数随机化
+        self.randomize_motor_strength = True
+        self.motor_strength_range = [0.8, 1.2]
+        
+        self.randomize_motor_offset = True
+        self.motor_offset_range = [-0.05, 0.05]  # 弧度
+        
+        self.randomize_Kp_factor = True
+        self.Kp_factor_range = [0.8, 1.2]
+        
+        self.randomize_Kd_factor = True
+        self.Kd_factor_range = [0.8, 1.2]
+        
+        # 外部扰动
+        self.push_interval_s = 4.0
+        self.push_robots = True
+        self.max_push_vel_xy = 1.0
+        
+        # 启动扰动
+        self.init_base_vel_range = [-0.5, 0.5]
+        self.init_base_pos_range = [-0.3, 0.3]
+```
+
+### 域随机化为什么重要
+
+**Sim2Real 三大 gap**：
+
+1. **物理参数 gap**——仿真器与真机的物理参数不匹配（摩擦、质量、电机）
+2. **观测 gap**——仿真观测是完美的，真机有噪声
+3. **执行 gap**——仿真电机是理想的，真机有延迟和力矩波动
+
+**域随机化对抗这些 gap**：
+
+```
+训练时：物理参数在 [min, max] 范围内随机
+         ↓
+    策略学到了"无论参数如何变化，我都能走稳"
+         ↓
+实机：参数落在某个具体值（也在 [min, max] 范围内）
+         ↓
+策略泛化到实机
+```
+
+### 域随机化调参经验
+
+**问题 1：随机化太强 → 策略学不到东西**
+
+**症状**：奖励一直不上升
+
+**解法**：
+- 缩小随机化范围
+- 分阶段随机化（先小范围，训练稳定后扩大）
+
+**问题 2：随机化太弱 → 策略过拟合仿真**
+
+**症状**：仿真里走得很好，真机一上就倒
+
+**解法**：
+- 加大随机化范围
+- 加更多随机化项（地形、风扰等）
+
+**问题 3：某些参数比另一些关键**
+
+**更关键的随机化（必须做）**：
+- 摩擦系数
+- 电机 Kp/Kd
+- 质量
+- 外部扰动
+
+**次关键的随机化**：
+- COM 偏移
+- 启动速度
+- 关节零位偏移
+
+---
+
+## 5.1.6 训练流程
+
+**完整训练流程**（OpenDoge V1.0）：
+
+```bash
+# 1. 准备环境
+conda activate himloco
+cd ~/workspace/OpenDoge_train
+export PYTHONPATH=$PWD
+
+# 2. 启动训练
+python legged_gym/scripts/train.py \
+    --task=opendoge \
+    --headless \
+    --num_envs=4096 \
+    --max_iterations=10000
+
+# 3. 监控训练
+# 另一个终端
+tensorboard --logdir=logs/
+
+# 4. 训练中可恢复
+python legged_gym/scripts/train.py \
+    --task=opendoge \
+    --resume \
+    --load_run=2026-06-13_15-30-00 \
+    --checkpoint=5000
+
+# 5. 测试训练好的策略
+python legged_gym/scripts/play.py \
+    --task=opendoge \
+    --load_run=2026-06-13_15-30-00
+
+# 6. 导出 ONNX
+python scripts/export_onnx.py \
+    --load_run=2026-06-13_15-30-00 \
+    --checkpoint=9000
+
+# 7. 验证 Sim2Sim
+cd ../OpenDoge_deploy
+python deploy/deploy_mujoco/deploy_opendoge.py \
+    --onnx onnx/flat_opendoge_9000_omni.onnx
+
+# 8. 部署到实机
+cd ../OpenDoge_firmware
+POLICY_PATH=path/to/model.onnx ./scripts/start_robot.sh policy
+```
+
+### 训练时间预估
+
+| 平台 | 训练时间 | 备注 |
+|------|---------|------|
+| RTX 4090 (24GB) | 4-8 小时 | 4096 envs |
+| RTX 4080 (16GB) | 6-12 小时 | 2048 envs |
+| RTX 3090 (24GB) | 8-16 小时 | 2048 envs |
+| RTX 3060 (12GB) | 16-24 小时 | 1024 envs |
+
+**注意**：这些时间假设 sim 频率 200 Hz、policy 频率 50-100 Hz。
+
+### 训练监控
+
+**TensorBoard 看什么**：
+
+```
+Episode/Reward
+├── total_reward          ← 总体奖励（应该上升）
+├── tracking_lin_vel      ← 线速度跟踪（应该接近 0 误差）
+├── tracking_ang_vel      ← 角速度跟踪
+├── lin_vel_z             ← 垂直速度（应该小）
+├── ang_vel_xy            ← 横滚/俯仰角速度（应该小）
+├── flat_orientation      ← 姿态偏差（应该小）
+├── torques               ← 力矩（应该合理）
+└── dof_acc               ← 关节加速度
+
+Episode/Length
+└── episode_length        ← episode 长度（应该变长，说明不容易摔倒）
+
+Train
+├── Policy/mean           ← 策略损失
+├── Value/mean            ← 价值损失
+└── Entropy/mean          ← 熵（应该缓慢下降）
+```
+
+**训练健康 vs 不健康**：
+
+| 指标 | 健康 | 不健康 |
+|------|------|--------|
+| Episode/Reward | 持续上升 | 平台或下降 |
+| Episode/Length | 上升 | 平台或下降 |
+| Lin_vel_z | 接近 0 | 越来越大（狗子在跳）|
+| Ang_vel_xy | 接近 0 | 越来越大（狗子在晃）|
+| Entropy | 缓慢下降 | 急速下降（策略过早确定）|
+
+---
+
+## 5.1.7 常见问题排查
+
+### Q1：训练不收敛
+
+**症状**：奖励一直不上升或下降
+
+**排查**：
+
+1. 检查奖励函数权重
+2. 检查域随机化范围
+3. 检查学习率
+4. 减小网络规模（128 → 64 hidden units）
+
+### Q2：训练爆炸（reward 突然变负）
+
+**症状**：训练几小时突然崩溃
+
+**排查**：
+
+1. 加梯度裁剪
+2. 减小学习率
+3. 减小 clip ε
+4. 检查奖励项是否有 NaN
+
+### Q3：Sim2Real 失败
+
+**症状**：仿真里走得很稳，真机一上就倒
+
+**排查**：
+
+1. **加大域随机化**——增加 `motor_offset_range`、`friction_range`
+2. **校准实机参数**——测量真实的 base 质量、COM 位置
+3. **降低 policy 频率**——100 Hz → 50 Hz
+4. **调整 PD 增益**——减小 Kp、增大 Kd
+5. **检查状态估计**——IMU 校准、坐标系对齐
+
+### Q4：训练显存溢出
+
+**症状**：CUDA out of memory
+
+**排查**：
+
+```bash
+# 减小 num_envs
+python train.py --task=opendoge --num_envs=2048
+
+# 或减小网络规模
+# 在 config 里改：
+actor_hidden_dims = [128, 64]  # 原来是 [256, 128, 64]
+```
+
+### Q5：训练太慢
+
+**症状**：训练 1 小时才迭代 100 次
+
+**排查**：
+
+1. 用 `--headless` 关闭渲染
+2. 减小 num_envs（如果显存允许可以保持）
+3. 用编译过的 Isaac Gym（不是 Preview 4）
+4. 升级到 Isaac Lab（更快）
+
+---
+
+## 5.1.8 进阶：HIMLoco 与 BeyondMimic
+
+**HIMLoco** 是 OpenDoge V1.0 用的训练栈，关键创新是**隐式模仿学习**：
+
+**核心思想**：
+
+- 除了任务奖励，加一个**参考动作分布**作为正则
+- 策略不仅要"完成任务"，还要"像参考动作那样动"
+- 参考动作来自人类/动物运动数据
+
+**BeyondMimic** 是更近期的进展（2024）：
+
+- 用扩散模型做运动跟踪
+- 训练策略跟踪参考运动
+- 能在不同地形上泛化
+
+**OpenDoge V1.0 是 HIMLoco 基础**——具体细节见 OpenDoge_train 源码。
+
+---
+
+## 5.1.9 训练 vs 部署的参数对齐
+
+**关键**：训练和部署的参数必须**完全一致**！
+
+```python
+# 训练时（OpenDoge_train/legged_gym/envs/opendoge/opendoge_config.py）
+control = {
+    'control_freq': 50,           # 50 Hz
+    'decimation': 4,              # sim 200 Hz / control 50 Hz
+    'action_scale': 0.30,
+    'kp': 12.0,
+    'kd': 0.5,
+    'init_base_height': 0.15,    # 0.15 m
+    'default_joint_angles': [0.1, 0.8, -1.5, ...],
+}
+
+# 部署时（OpenDoge_deploy/deploy/deploy_mujoco/configs/opendoge.yaml）
+robot:
+    kps: 12.0
+    kds: 0.5
+    action_scale: 0.30
+    control_decimation: 2          # 注意这里是 2，不是 4！
+    simulation_dt: 0.005           # 200 Hz
+    init_base_height: 0.15
+    default_joint_angles: [0.1, 0.8, -1.5, ...]
+```
+
+**检查清单**：
+
+- [ ] Kp 完全一致
+- [ ] Kd 完全一致
+- [ ] action_scale 完全一致
+- [ ] init_base_height 完全一致
+- [ ] default_joint_angles 完全一致
+- [ ] observation 缩放完全一致
+
+**任何一项不一致，Sim2Sim 都会出问题**。
+
+---
+
+## 5.1.10 训练资源汇总
+
+**OpenDoge V1.0 学员推荐阅读**：
+
+| 资源 | 内容 | 链接 |
+|------|------|------|
+| Robotics_Tutorial/01_数学/ | 强化学习数学基础 | 本地仓库 |
+| Robotics_Tutorial/05_运动控制/10_足式/190_腿足RL训练栈 | 完整 RL 训练栈 | 本地仓库 |
+| Spinning Up | OpenAI PPO 教程 | spinningup.openai.com |
+| 焦佬《深入浅出强化学习》| 中文 RL 实战 | 飞书 |
+| 知乎《强化学习足式机器人》| 文献阅读系列 | 知乎 |
+
+---
+
+## 本章小结
+
+这一章我们深入了强化学习基础：
+
+1. **RL 框架**——MDP、策略、价值、优势
+2. **PPO 算法**——clip 目标、GAE、熵正则、完整损失
+3. **奖励函数设计**——任务/正则/能量/步态四类
+4. **域随机化**——物理/电机/扰动三类
+5. **训练流程**——从训练到部署的 8 步
+6. **训练监控**——TensorBoard 关键指标
+7. **5 个常见问题**——不收敛、爆炸、Sim2Real 失败、显存、慢
+8. **进阶**——HIMLoco、BeyondMimic
+9. **训练 vs 部署参数对齐**——关键 checklist
+10. **训练资源汇总**
+
+下一章 [5.2 模仿学习](/docs/05-ai/imitation-learning) 我们会讲模仿学习——从人类/动物示范数据中学习，绕过奖励函数设计这个老大难。

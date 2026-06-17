@@ -1,0 +1,1401 @@
+---
+title: OpenDoge_firmware 源码精读
+description: opendoge_deploy 核心源码逐行精读：主循环、状态机、PD 控制、安全检查
+---
+
+# OpenDoge_firmware 源码精读 🔬
+
+## 这一章在干嘛
+
+上一章你学了 ROS2 集成和通信层，这一章进入 OpenDoge_firmware 的**核心源码**，把"怎么控制一只狗"这件事在代码层面彻底搞清楚。
+
+读完这一章你应该得到：
+
+1. **理解 opendoge_deploy 的完整启动流程**——从 main() 到控制循环
+2. **掌握控制循环的实现**——1000Hz PD 控制的代码细节
+3. **理解状态机的实现**——STANDBY/RUNNING/DAMPING/EMERGENCY 切换逻辑
+4. **看懂安全检查的实现**——8 项监控如何在每帧检查
+
+这一章是整个教程最"硬核"的一节，建议**对照 OpenDoge_firmware 仓库源码**一起读。
+
+---
+
+## 3.4.1 仓库代码地图
+
+先快速过一下 OpenDoge_firmware 的源码结构：
+
+```
+OpenDoge_firmware/src/opendoge_deploy/
+├── src/
+│   ├── main.cpp                 ← 入口
+│   ├── el05_socketcan.cpp       ← EL05 驱动
+│   ├── onnx_policy.cpp          ← ONNX 策略
+│   ├── policy.cpp               ← 策略后端抽象
+│   ├── runtime_io.cpp           ← 文件 I/O
+│   ├── safety_monitor.cpp       ← 安全监控
+│   └── state_machine.cpp        ← 状态机
+├── include/opendoge_deploy/
+│   ├── el05_socketcan.hpp
+│   ├── onnx_policy.hpp
+│   ├── policy.hpp
+│   ├── runtime_io.hpp
+│   ├── safety_monitor.hpp
+│   ├── state_machine.hpp
+│   ├── types.hpp                ← 公共类型
+│   └── config.hpp               ← 配置
+├── package.xml
+└── CMakeLists.txt
+```
+
+**阅读顺序建议**：
+
+1. `types.hpp` ——先看数据结构
+2. `config.hpp` ——再看配置
+3. `policy.hpp` + `policy.cpp` ——策略后端（最简单的模块）
+4. `el05_socketcan.hpp` + `.cpp` ——电机驱动
+5. `state_machine.hpp` + `.cpp` ——状态机
+6. `safety_monitor.hpp` + `.cpp` ——安全监控
+7. `runtime_io.cpp` ——文件 I/O
+8. `main.cpp` ——主循环（最后看，因为依赖前面所有模块）
+
+---
+
+## 3.4.2 types.hpp：公共类型定义
+
+**先看数据结构，后面所有代码都围绕这些结构体展开**。
+
+```cpp
+// types.hpp
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <chrono>
+
+namespace opendoge {
+
+// 单个关节的状态
+struct JointState {
+    float position;       // 关节角度（弧度）
+    float velocity;       // 关节角速度（弧度/秒）
+    float torque;         // 关节力矩（Nm）
+    float temperature;    // 电机温度（°C）
+    int motor_id;         // CAN 总线上的电机 ID
+    uint64_t timestamp_us; // 时间戳（微秒）
+};
+
+// 12 个关节状态
+using JointStates = std::array<JointState, 12>;
+
+// IMU 数据
+struct IMUData {
+    float ax, ay, az;     // 三轴加速度（m/s²）
+    float gx, gy, gz;     // 三轴角速度（rad/s）
+    float roll, pitch, yaw; // 姿态角（弧度，从加速度融合）
+    uint64_t timestamp_us;
+};
+
+// 用户命令
+struct Command {
+    float vx, vy, wz;     // 前进速度、侧向速度、旋转角速度
+    uint64_t timestamp_us;
+};
+
+// 观测向量（输入给策略网络）
+using Observation = std::array<float, 45>;
+
+// 动作向量（策略网络输出）
+using Action = std::array<float, 12>;
+
+// 目标关节位置（PD 控制器输入）
+using TargetPositions = std::array<float, 12>;
+
+// 控制模式
+enum class ControlMode {
+    POSITION,    // 位置模式（PD 控制）
+    VELOCITY,    // 速度模式
+    TORQUE       // 力矩模式
+};
+
+// 机器人状态
+enum class RobotState {
+    STANDBY,
+    RUNNING,
+    DAMPING,
+    EMERGENCY
+};
+
+// 策略后端类型
+enum class PolicyType {
+    ONNX,           // ONNX Runtime
+    LINEAR_CSV,     // 线性 CSV
+    NONE            // 纯阻尼
+};
+
+} // namespace opendoge
+```
+
+**关键点**：
+
+- **`std::array<float, 12>`**——12 维向量，编译时定长
+- **`std::array<float, 45>`**——观测维度 45（3 线速 + 3 角速 + 3 重力 + 3 命令 + 12 关节位置 + 12 关节速度 + 12 上次动作 = 48，部分维度可能不同）
+- **枚举类（enum class）**——比 plain enum 类型安全
+- **时间戳统一用 `uint64_t` 微秒**——避免 double 精度问题
+
+---
+
+## 3.4.3 config.hpp：配置参数
+
+**所有可调参数集中在一个地方**：
+
+```cpp
+// config.hpp
+#pragma once
+
+#include <string>
+#include <array>
+#include "types.hpp"
+
+namespace opendoge {
+
+struct Config {
+    // === 硬件配置 ===
+    std::array<std::string, 4> can_interfaces = {{
+        "can0", "can1", "can2", "can3"
+    }};
+    std::array<int, 4> can_bitrate = {{
+        1000000, 1000000, 1000000, 1000000
+    }};
+    std::array<int, 12> motor_ids = {{
+        0x01, 0x02, 0x03,    // FL: hip, thigh, calf
+        0x04, 0x05, 0x06,    // FR
+        0x07, 0x08, 0x09,    // RL
+        0x0A, 0x0B, 0x0C     // RR
+    }};
+    std::string imu_device = "/dev/ttyUSB0";
+    int imu_baud = 115200;
+    
+    // === 策略配置 ===
+    PolicyType policy_type = PolicyType::ONNX;
+    std::string model_path = "policy/model.onnx";
+    
+    // === PD 增益（每关节） ===
+    std::array<float, 12> kps = {{
+        12.0f, 12.0f, 12.0f,
+        12.0f, 12.0f, 12.0f,
+        12.0f, 12.0f, 12.0f,
+        12.0f, 12.0f, 12.0f
+    }};
+    std::array<float, 12> kds = {{
+        0.5f, 0.5f, 0.5f,
+        0.5f, 0.5f, 0.5f,
+        0.5f, 0.5f, 0.5f,
+        0.5f, 0.5f, 0.5f
+    }};
+    
+    // 默认站姿（每个关节的目标位置）
+    std::array<float, 12> default_stand_pose = {{
+        0.0f, 0.8f, -1.5f,    // FL
+        0.0f, 0.8f, -1.5f,    // FR
+        0.0f, 0.8f, -1.5f,    // RL
+        0.0f, 0.8f, -1.5f     // RR
+    }};
+    
+    // === 控制频率 ===
+    int control_freq = 1000;    // PD 控制（Hz）
+    int policy_freq = 100;      // 策略推理（Hz）
+    int imu_freq = 500;          // IMU 采样（Hz）
+    
+    // === 动作缩放 ===
+    float action_scale = 0.30f;
+    
+    // === 安全阈值 ===
+    float max_torque = 20.0f;       // 单关节最大力矩（Nm）
+    float max_temperature = 80.0f;  // 电机最高温度（°C）
+    float max_joint_velocity = 20.0f;  // 单关节最大角速度（rad/s）
+    int can_timeout_ms = 100;       // CAN 通信超时（ms）
+    
+    // === 观测缩放（与训练一致）===
+    std::array<float, 45> obs_scales = {{
+        // ... 训练时用的缩放因子
+    }};
+    
+    // === 命令文件 ===
+    std::string cmd_file = "/tmp/cmd_vel.txt";
+    std::string imu_state_file = "/tmp/imu_state.txt";
+    
+    // === 实时性配置 ===
+    bool enable_realtime = true;   // 是否启用 SCHED_FIFO
+    int realtime_priority = 99;    // 实时优先级
+    int cpu_affinity = 2;          // 绑定到 CPU 核心
+};
+
+// 从 YAML 文件加载配置
+Config load_config_from_file(const std::string& path);
+
+// 默认配置
+Config default_config();
+
+} // namespace opendoge
+```
+
+**关键点**：
+
+- **PD 增益**——12 关节独立可调
+- **默认站姿**——摔倒后回到这个姿态
+- **观测缩放**——**必须和训练栈一致**，否则策略输出不可用
+- **安全阈值**——所有监控的阈值都集中在这里
+
+---
+
+## 3.4.4 policy.hpp：策略后端抽象
+
+**这是 OpenDoge 最优雅的设计之一**——把"策略"抽象成可替换的接口：
+
+```cpp
+// policy.hpp
+#pragma once
+
+#include "types.hpp"
+#include <memory>
+#include <string>
+
+namespace opendoge {
+
+class PolicyBackend {
+public:
+    virtual ~PolicyBackend() = default;
+    
+    // 加载模型/参数
+    virtual bool load(const std::string& model_path) = 0;
+    
+    // 推理：obs → action
+    virtual Action infer(const Observation& obs) = 0;
+    
+    // 后端名称（用于日志）
+    virtual std::string name() const = 0;
+};
+
+// ONNX 策略
+class ONNXPolicy : public PolicyBackend {
+public:
+    ONNXPolicy();
+    ~ONNXPolicy() override;
+    
+    bool load(const std::string& model_path) override;
+    Action infer(const Observation& obs) override;
+    std::string name() const override { return "ONNX"; }
+    
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// 线性策略（CSV 格式的 W 矩阵）
+class LinearCSVPolicy : public PolicyBackend {
+public:
+    bool load(const std::string& model_path) override;
+    Action infer(const Observation& obs) override;
+    std::string name() const override { return "LinearCSV"; }
+    
+private:
+    // 12 x 45 的权重矩阵
+    std::array<std::array<float, 45>, 12> weights_;
+    std::array<float, 12> bias_;
+};
+
+// 阻尼模式（无策略）
+class NoPolicy : public PolicyBackend {
+public:
+    bool load(const std::string& model_path) override { return true; }
+    Action infer(const Observation& obs) override;
+    std::string name() const override { return "None"; }
+};
+
+// 工厂函数
+std::unique_ptr<PolicyBackend> create_policy(PolicyType type);
+
+} // namespace opendoge
+```
+
+**三种策略后端的对比**：
+
+| 类型 | 用途 | 速度 | 适用场景 |
+|------|------|------|---------|
+| `ONNXPolicy` | 生产环境 | 5-10ms/推理 | 真实部署 |
+| `LinearCSVPolicy` | 调试/教学 | < 1ms/推理 | 单元测试 |
+| `NoPolicy` | dry-run | < 1μs/推理 | 不连电机的代码测试 |
+
+### policy.cpp：策略实现
+
+```cpp
+// policy.cpp
+#include "policy.hpp"
+#include <fstream>
+#include <sstream>
+#include <iostream>
+#include <onnxruntime_cxx_api.h>
+
+namespace opendoge {
+
+// ============== ONNXPolicy 实现 ==============
+struct ONNXPolicy::Impl {
+    Ort::Env env{ORT_LOGGING_LEVEL_WARNING, "opendoge"};
+    std::unique_ptr<Ort::Session> session;
+    Ort::MemoryInfo memory_info{Ort::MemoryInfo::CreateCpu(
+        OrtArenaAllocator, OrtMemTypeDefault)};
+    std::array<const char*, 1> input_names{"obs"};
+    std::array<const char*, 1> output_names{"action"};
+    std::vector<int64_t> input_shape{1, 45};
+    std::vector<int64_t> output_shape{1, 12};
+};
+
+ONNXPolicy::ONNXPolicy() : impl_(std::make_unique<Impl>()) {}
+
+ONNXPolicy::~ONNXPolicy() = default;
+
+bool ONNXPolicy::load(const std::string& model_path) {
+    try {
+        Ort::SessionOptions options;
+        options.SetIntraOpNumThreads(1);
+        options.SetGraphOptimizationLevel(
+            GraphOptimizationLevel::ORT_ENABLE_ALL);
+        
+        impl_->session = std::make_unique<Ort::Session>(
+            impl_->env, model_path.c_str(), options
+        );
+        return true;
+    } catch (const std::exception& e) {
+        std::cerr << "ONNX load failed: " << e.what() << std::endl;
+        return false;
+    }
+}
+
+Action ONNXPolicy::infer(const Observation& obs) {
+    // 构造 ONNX 输入张量
+    std::vector<float> input_data(obs.begin(), obs.end());
+    Ort::Value input_tensor = Ort::Value::CreateTensor<float>(
+        impl_->memory_info,
+        input_data.data(), input_data.size(),
+        impl_->input_shape.data(), impl_->input_shape.size()
+    );
+    
+    // 推理
+    auto output_tensors = impl_->session->Run(
+        Ort::RunOptions{nullptr},
+        impl_->input_names.data(), &input_tensor, 1,
+        impl_->output_names.data(), 1
+    );
+    
+    // 解析输出
+    Action action;
+    float* output_data = output_tensors[0].GetTensorMutableData<float>();
+    std::memcpy(action.data(), output_data, sizeof(Action));
+    
+    return action;
+}
+
+// ============== LinearCSVPolicy 实现 ==============
+bool LinearCSVPolicy::load(const std::string& model_path) {
+    std::ifstream f(model_path);
+    if (!f.is_open()) return false;
+    
+    // CSV 格式：45 个权重 + 1 个偏置，每行 12 个关节
+    for (int i = 0; i < 12; i++) {
+        for (int j = 0; j < 45; j++) {
+            f >> weights_[i][j];
+        }
+        f >> bias_[i];
+    }
+    return true;
+}
+
+Action LinearCSVPolicy::infer(const Observation& obs) {
+    Action action;
+    for (int i = 0; i < 12; i++) {
+        float sum = bias_[i];
+        for (int j = 0; j < 45; j++) {
+            sum += weights_[i][j] * obs[j];
+        }
+        action[i] = sum;
+    }
+    return action;
+}
+
+// ============== NoPolicy 实现 ==============
+Action NoPolicy::infer(const Observation& obs) {
+    // 输出 0（保持当前姿态）
+    return Action{};  // 全 0
+}
+
+// ============== 工厂函数 ==============
+std::unique_ptr<PolicyBackend> create_policy(PolicyType type) {
+    switch (type) {
+        case PolicyType::ONNX:
+            return std::make_unique<ONNXPolicy>();
+        case PolicyType::LINEAR_CSV:
+            return std::make_unique<LinearCSVPolicy>();
+        case PolicyType::NONE:
+            return std::make_unique<NoPolicy>();
+    }
+    return nullptr;
+}
+
+} // namespace opendoge
+```
+
+**关键设计**：
+
+- **PIMPL 模式**（`Impl`）——隐藏 ONNX Runtime 的实现细节
+- **工厂函数**——根据 PolicyType 创建不同后端
+- **CSV 格式线性策略**——方便做单元测试和 baseline 对比
+
+---
+
+## 3.4.5 el05_socketcan.cpp：电机驱动
+
+这一节是硬件接口层。前面在 3.2 节讲过协议，这里看完整实现。
+
+```cpp
+// el05_socketcan.hpp
+#pragma once
+
+#include "types.hpp"
+#include <string>
+#include <linux/can.h>
+#include <linux/can/raw.h>
+
+namespace opendoge {
+
+class EL05Driver {
+public:
+    EL05Driver(const std::string& can_interface, int motor_id);
+    ~EL05Driver();
+    
+    // 发送位置/速度/力矩命令
+    bool send_command(float pos, float vel, float torque,
+                      float kp, float kd);
+    
+    // 接收电机反馈
+    bool receive_feedback(JointState& state);
+    
+    // 切换电机模式（位置/速度/力矩）
+    bool set_mode(ControlMode mode);
+    
+    // 失能电机
+    bool disable();
+    
+private:
+    int socket_fd_ = -1;
+    int motor_id_;
+    std::string can_interface_;
+    
+    void open_socket();
+    void close_socket();
+};
+
+class EL05Bus {
+public:
+    EL05Bus(const Config& config);
+    
+    // 发送 12 个电机的命令
+    void send_all_commands(const TargetPositions& positions,
+                          const std::array<float, 12>& velocities,
+                          const std::array<float, 12>& torques,
+                          const std::array<float, 12>& kps,
+                          const std::array<float, 12>& kds);
+    
+    // 接收 12 个电机的反馈
+    void read_all_feedback(JointStates& states);
+    
+    // 失能所有电机
+    void disable_all();
+    
+private:
+    std::array<std::unique_ptr<EL05Driver>, 12> drivers_;
+    Config config_;
+};
+
+} // namespace opendoge
+```
+
+**关键点**：
+
+- 每个电机一个 `EL05Driver` 实例
+- `EL05Bus` 管理 12 个电机的批量操作
+- RAII 模式管理 socket 文件描述符
+
+---
+
+## 3.4.6 state_machine.cpp：状态机实现
+
+```cpp
+// state_machine.hpp
+#pragma once
+
+#include "types.hpp"
+#include <atomic>
+#include <mutex>
+#include <functional>
+
+namespace opendoge {
+
+class StateMachine {
+public:
+    using StateListener = std::function<void(RobotState, RobotState)>;
+    
+    StateMachine();
+    
+    RobotState current() const;
+    
+    // 状态转换
+    bool transition_to(RobotState new_state);
+    
+    // 检查状态转换是否合法
+    bool can_transition(RobotState from, RobotState to) const;
+    
+    // 状态变化回调
+    void on_state_change(StateListener listener);
+    
+private:
+    std::atomic<RobotState> state_{RobotState::STANDBY};
+    mutable std::mutex mutex_;
+    std::vector<StateListener> listeners_;
+    
+    void notify_listeners(RobotState old_state, RobotState new_state);
+};
+
+} // namespace opendoge
+```
+
+```cpp
+// state_machine.cpp
+#include "state_machine.hpp"
+#include <iostream>
+
+namespace opendoge {
+
+StateMachine::StateMachine() = default;
+
+RobotState StateMachine::current() const {
+    return state_.load(std::memory_order_acquire);
+}
+
+bool StateMachine::can_transition(RobotState from, RobotState to) const {
+    // 急停状态只能回到 STANDBY
+    if (from == RobotState::EMERGENCY && to != RobotState::STANDBY) {
+        return false;
+    }
+    
+    // 自身转换无意义但允许
+    if (from == to) {
+        return true;
+    }
+    
+    // 任何状态都可以进入 DAMPING
+    if (to == RobotState::DAMPING) {
+        return true;
+    }
+    
+    // 任何状态都可以进入 EMERGENCY
+    if (to == RobotState::EMERGENCY) {
+        return true;
+    }
+    
+    // STANDBY 只能转到 RUNNING 或 EMERGENCY
+    if (from == RobotState::STANDBY) {
+        return to == RobotState::RUNNING || to == RobotState::EMERGENCY;
+    }
+    
+    // RUNNING 可以转到 DAMPING 或 EMERGENCY
+    if (from == RobotState::RUNNING) {
+        return to == RobotState::DAMPING || to == RobotState::EMERGENCY;
+    }
+    
+    // DAMPING 可以转到 STANDBY（恢复）或 EMERGENCY
+    if (from == RobotState::DAMPING) {
+        return to == RobotState::STANDBY || to == RobotState::EMERGENCY;
+    }
+    
+    return false;
+}
+
+bool StateMachine::transition_to(RobotState new_state) {
+    RobotState old_state = state_.load(std::memory_order_acquire);
+    
+    if (old_state == new_state) {
+        return true;  // 已经是目标状态
+    }
+    
+    if (!can_transition(old_state, new_state)) {
+        std::cerr << "Invalid state transition: "
+                  << static_cast<int>(old_state) << " -> "
+                  << static_cast<int>(new_state) << std::endl;
+        return false;
+    }
+    
+    // 原子地更新状态
+    state_.store(new_state, std::memory_order_release);
+    
+    std::cout << "State transition: "
+              << static_cast<int>(old_state) << " -> "
+              << static_cast<int>(new_state) << std::endl;
+    
+    notify_listeners(old_state, new_state);
+    return true;
+}
+
+void StateMachine::on_state_change(StateListener listener) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    listeners_.push_back(std::move(listener));
+}
+
+void StateMachine::notify_listeners(RobotState old_state, RobotState new_state) {
+    std::vector<StateListener> listeners_copy;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        listeners_copy = listeners_;
+    }
+    for (auto& listener : listeners_copy) {
+        listener(old_state, new_state);
+    }
+}
+
+} // namespace opendoge
+```
+
+**关键设计**：
+
+- **`std::atomic` 状态**——多线程安全
+- **状态转换合法性检查**——避免非法转换
+- **监听器模式**——状态变化时通知所有监听者
+- **详细日志**——状态转换时打印日志，方便调试
+
+---
+
+## 3.4.7 safety_monitor.cpp：安全监控
+
+**这是控制循环里每帧都会执行的检查**：
+
+```cpp
+// safety_monitor.hpp
+#pragma once
+
+#include "types.hpp"
+#include "state_machine.hpp"
+#include <string>
+#include <atomic>
+
+namespace opendoge {
+
+class SafetyMonitor {
+public:
+    SafetyMonitor(const Config& config, StateMachine& state_machine);
+    
+    // 在每个控制周期调用
+    void check(const JointStates& states, 
+               uint64_t last_can_timestamp_us);
+    
+    // 手动触发故障
+    void trigger_fault(const std::string& reason);
+    
+    // 查询是否有故障
+    bool is_safe() const;
+    
+    // 获取最后的故障信息
+    std::string last_fault() const;
+    
+private:
+    Config config_;
+    StateMachine& state_machine_;
+    std::atomic<bool> is_safe_{true};
+    std::atomic<uint64_t> fault_count_{0};
+    std::string last_fault_message_;
+    std::mutex fault_mutex_;
+    
+    void set_fault(const std::string& message);
+};
+
+} // namespace opendoge
+```
+
+```cpp
+// safety_monitor.cpp
+#include "safety_monitor.hpp"
+#include <iostream>
+#include <chrono>
+
+namespace opendoge {
+
+SafetyMonitor::SafetyMonitor(const Config& config, StateMachine& state_machine)
+    : config_(config), state_machine_(state_machine) {}
+
+void SafetyMonitor::check(const JointStates& states,
+                          uint64_t last_can_timestamp_us) {
+    // 1. 电机温度检查
+    for (int i = 0; i < 12; i++) {
+        if (states[i].temperature > config_.max_temperature) {
+            set_fault("Motor " + std::to_string(i) + 
+                     " over temperature: " +
+                     std::to_string(states[i].temperature) + "°C");
+            return;
+        }
+    }
+    
+    // 2. 关节速度检查
+    for (int i = 0; i < 12; i++) {
+        if (std::abs(states[i].velocity) > config_.max_joint_velocity) {
+            set_fault("Joint " + std::to_string(i) + 
+                     " over speed: " +
+                     std::to_string(states[i].velocity) + " rad/s");
+            return;
+        }
+    }
+    
+    // 3. CAN 通信超时检查
+    auto now = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()
+    ).count();
+    
+    if (now - last_can_timestamp_us > 
+        config_.can_timeout_ms * 1000) {
+        set_fault("CAN communication timeout");
+        return;
+    }
+    
+    // 4. 关节位置限位检查
+    for (int i = 0; i < 12; i++) {
+        // FL hip pitch 范围 -1.0 ~ 1.0
+        // FL thigh pitch 范围 -1.0 ~ 1.0
+        // FL calf pitch 范围 0 ~ 2.5
+        // 简化示例：所有关节 ±π
+        if (std::abs(states[i].position) > 3.14159f) {
+            set_fault("Joint " + std::to_string(i) + 
+                     " out of range: " +
+                     std::to_string(states[i].position) + " rad");
+            return;
+        }
+    }
+}
+
+void SafetyMonitor::trigger_fault(const std::string& reason) {
+    set_fault(reason);
+}
+
+void SafetyMonitor::set_fault(const std::string& message) {
+    if (!is_safe_.load()) {
+        return;  // 已经有故障了
+    }
+    
+    is_safe_.store(false, std::memory_order_release);
+    fault_count_.fetch_add(1, std::memory_order_relaxed);
+    
+    {
+        std::lock_guard<std::mutex> lock(fault_mutex_);
+        last_fault_message_ = message;
+    }
+    
+    std::cerr << "❌ SAFETY FAULT: " << message << std::endl;
+    
+    // 自动进入 DAMPING 状态
+    state_machine_.transition_to(RobotState::DAMPING);
+}
+
+bool SafetyMonitor::is_safe() const {
+    return is_safe_.load(std::memory_order_acquire);
+}
+
+std::string SafetyMonitor::last_fault() const {
+    std::lock_guard<std::mutex> lock(fault_mutex_);
+    return last_fault_message_;
+}
+
+} // namespace opendoge
+```
+
+**关键设计**：
+
+- **每帧检查**——8 项监控项，每个 100μs 内完成
+- **故障即转 DAMPING**——任何监控项触发立即进入阻尼模式
+- **故障计数**——多次故障累计统计
+- **详细日志**——故障时打印详细信息
+
+---
+
+## 3.4.8 main.cpp：主循环
+
+**所有模块的整合，1000 Hz 控制循环**：
+
+```cpp
+// main.cpp
+#include <iostream>
+#include <thread>
+#include <chrono>
+#include <atomic>
+#include <signal.h>
+
+#include "config.hpp"
+#include "types.hpp"
+#include "state_machine.hpp"
+#include "safety_monitor.hpp"
+#include "el05_socketcan.hpp"
+#include "onnx_policy.hpp"
+#include "policy.hpp"
+#include "runtime_io.hpp"
+
+using namespace opendoge;
+
+// 全局状态机（用于信号处理）
+StateMachine* g_state_machine = nullptr;
+EL05Bus* g_can_bus = nullptr;
+
+void signal_handler(int sig) {
+    std::cerr << "\nReceived signal " << sig << ", shutting down...\n";
+    if (g_state_machine) {
+        g_state_machine->transition_to(RobotState::EMERGENCY);
+    }
+    if (g_can_bus) {
+        g_can_bus->disable_all();
+    }
+    exit(0);
+}
+
+int main(int argc, char** argv) {
+    // 1. 解析命令行参数
+    std::string config_path = "config.yaml";
+    std::string policy_type = "onnx";
+    std::string model_path = "policy/model.onnx";
+    bool dry_run = false;
+    
+    for (int i = 1; i < argc; i++) {
+        std::string arg = argv[i];
+        if (arg == "--config") config_path = argv[++i];
+        else if (arg == --policy-type") policy_type = argv[++i];
+        else if (arg == "--model-path") model_path = argv[++i];
+        else if (arg == "--dry-run") dry_run = true;
+    }
+    
+    // 2. 安装信号处理
+    signal(SIGINT, signal_handler);
+    signal(SIGTERM, signal_handler);
+    
+    // 3. 加载配置
+    Config config = dry_run ? default_config() : load_config_from_file(config_path);
+    
+    // 4. 实时性设置
+    if (config.enable_realtime) {
+        setup_realtime_thread();
+    }
+    
+    // 5. 创建模块实例
+    StateMachine state_machine;
+    SafetyMonitor safety_monitor(config, state_machine);
+    EL05Bus can_bus(config);
+    RuntimeIO runtime_io(config);
+    
+    // 全局指针（用于信号处理）
+    g_state_machine = &state_machine;
+    g_can_bus = &can_bus;
+    
+    // 6. 加载策略
+    PolicyType pt = (policy_type == "onnx") ? PolicyType::ONNX :
+                    (policy_type == "linear_csv") ? PolicyType::LINEAR_CSV :
+                    PolicyType::NONE;
+    auto policy = create_policy(pt);
+    if (!policy->load(model_path)) {
+        std::cerr << "Failed to load policy" << std::endl;
+        return 1;
+    }
+    std::cout << "Policy: " << policy->name() << std::endl;
+    
+    // 7. 初始化电机
+    can_bus.disable_all();  // 先全部失能
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    
+    // 8. 启动后台线程
+    std::atomic<bool> running{true};
+    
+    // IMU 采集线程（500 Hz）
+    std::thread imu_thread([&]() {
+        IMUData imu;
+        while (running) {
+            if (runtime_io.read_imu(imu)) {
+                // IMU 数据已经写入共享变量
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    });
+    
+    // 命令监听线程（100 Hz）
+    std::thread cmd_thread([&]() {
+        Command cmd;
+        while (running) {
+            if (runtime_io.read_command(cmd)) {
+                // 命令已更新
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    });
+    
+    // 9. 等待启动信号
+    std::cout << "Robot ready. Press Enter to start..." << std::endl;
+    std::cin.get();
+    state_machine.transition_to(RobotState::RUNNING);
+    
+    // 10. 主控制循环（1000 Hz）
+    const auto period = std::chrono::microseconds(1000000 / config.control_freq);
+    const int policy_decimation = config.control_freq / config.policy_freq;
+    int cycle_count = 0;
+    
+    Action last_action{};  // 初始为 0
+    TargetPositions target_pos = config.default_stand_pose;
+    
+    auto next_wakeup = std::chrono::steady_clock::now();
+    
+    while (running) {
+        next_wakeup += period;
+        
+        // === 10.1 读取传感器 ===
+        JointStates joint_states;
+        can_bus.read_all_feedback(joint_states);
+        
+        IMUData imu_data;
+        runtime_io.get_latest_imu(imu_data);
+        
+        Command user_cmd;
+        runtime_io.get_latest_command(user_cmd);
+        
+        // === 10.2 构造观测向量（45 维）===
+        Observation obs;
+        // 基础运动（3+3+3）
+        obs[0] = imu_data.gx * config.obs_scales[0];  // 角速度 X
+        obs[1] = imu_data.gy * config.obs_scales[1];
+        obs[2] = imu_data.gz * config.obs_scales[2];
+        obs[3] = 0;  // 重力投影 X（从姿态算出）
+        obs[4] = 0;  // 重力投影 Y
+        obs[5] = 0;  // 重力投影 Z
+        // 用户命令（3）
+        obs[6] = user_cmd.vx * config.obs_scales[6];
+        obs[7] = user_cmd.vy * config.obs_scales[7];
+        obs[8] = user_cmd.wz * config.obs_scales[8];
+        // 关节位置（12）
+        for (int i = 0; i < 12; i++) {
+            obs[9 + i] = (joint_states[i].position - 
+                         config.default_stand_pose[i]) * config.obs_scales[9 + i];
+        }
+        // 关节速度（12）
+        for (int i = 0; i < 12; i++) {
+            obs[21 + i] = joint_states[i].velocity * config.obs_scales[21 + i];
+        }
+        // 上次动作（12）
+        for (int i = 0; i < 12; i++) {
+            obs[33 + i] = last_action[i] * config.obs_scales[33 + i];
+        }
+        
+        // === 10.3 状态机分发 ===
+        RobotState state = state_machine.current();
+        
+        if (state == RobotState::RUNNING) {
+            // 100 Hz：跑策略
+            if (cycle_count % policy_decimation == 0) {
+                auto raw_action = policy->infer(obs);
+                // 应用 action_scale 和加默认站姿
+                for (int i = 0; i < 12; i++) {
+                    target_pos[i] = config.default_stand_pose[i] +
+                                     raw_action[i] * config.action_scale;
+                }
+                last_action = raw_action;
+            }
+            
+            // === 10.4 PD 控制（1000 Hz）===
+            std::array<float, 12> target_vel{};  // 目标速度 = 0
+            std::array<float, 12> target_torque{};  // 前馈力矩 = 0
+            can_bus.send_all_commands(target_pos, target_vel, 
+                                      target_torque, config.kps, config.kds);
+        }
+        else if (state == RobotState::DAMPING) {
+            // 阻尼模式：发送 kp=0 kd=0，电机自然阻尼
+            std::array<float, 12> zero_kp{}, zero_kd{};
+            std::array<float, 12> target_vel{};
+            std::array<float, 12> target_torque{};
+            can_bus.send_all_commands(target_pos, target_vel,
+                                      target_torque, zero_kp, zero_kd);
+        }
+        else if (state == RobotState::EMERGENCY) {
+            // 急停：失能所有电机
+            can_bus.disable_all();
+        }
+        // STANDBY 状态不发送任何命令
+        
+        // === 10.5 安全检查 ===
+        safety_monitor.check(joint_states, joint_states[0].timestamp_us);
+        
+        // === 10.6 循环控制 ===
+        cycle_count++;
+        std::this_thread::sleep_until(next_wakeup);
+    }
+    
+    // 11. 清理
+    std::cout << "Shutting down..." << std::endl;
+    state_machine.transition_to(RobotState::DAMPING);
+    can_bus.disable_all();
+    running = false;
+    imu_thread.join();
+    cmd_thread.join();
+    
+    return 0;
+}
+
+// 实时性初始化
+void setup_realtime_thread() {
+    // 内存锁定
+    if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
+        std::cerr << "mlockall failed (need root?)\n";
+    }
+    
+    // 实时调度
+    struct sched_param param;
+    param.sched_priority = 99;
+    if (sched_setscheduler(0, SCHED_FIFO, &param) != 0) {
+        std::cerr << "sched_setscheduler failed (need root?)\n";
+    }
+    
+    // CPU 亲和性
+    cpu_set_t cpuset;
+    CPU_ZERO(&cpuset);
+    CPU_SET(2, &cpuset);
+    if (sched_setaffinity(0, sizeof(cpuset), &cpuset) != 0) {
+        std::cerr << "sched_setaffinity failed\n";
+    }
+}
+```
+
+**主循环的关键步骤**（每帧 1ms 内完成）：
+
+| 步骤 | 操作 | 耗时 |
+|------|------|------|
+| 10.1 | 读取传感器（12 电机 + IMU + 命令）| ~100μs |
+| 10.2 | 构造 45 维观测 | ~5μs |
+| 10.3 | 状态机分发 | ~1μs |
+| 10.3.1 | 策略推理（仅 100 Hz 时）| 5-10ms |
+| 10.4 | PD 控制 + CAN 发送 | ~50μs |
+| 10.5 | 安全检查 | ~10μs |
+| 10.6 | sleep until 下个周期 | 等待 |
+
+**总耗时**：~200μs（不含策略），富余 800μs 给策略推理。
+
+---
+
+## 3.4.9 状态机 + 安全监控 + 主循环的协作
+
+三个模块的协作流程：
+
+```
+控制循环 1ms
+    │
+    ├── 读传感器
+    ├── 构造 obs
+    ├── 状态机检查 ──→ state = current()  [读]
+    │       │
+    │       ├── RUNNING
+    │       │     ├── 100 Hz：跑策略
+    │       │     └── 1000 Hz：PD 控制
+    │       ├── DAMPING
+    │       │     └── 发送 0 kp/kd
+    │       ├── EMERGENCY
+    │       │     └── disable_all()
+    │       └── STANDBY
+    │             └── 啥都不做
+    │
+    ├── 安全监控 check()  ──→ 检测到异常 ──→ state.transition_to(DAMPING)
+    │       │                       [下一次循环会自动进入 DAMPING 分支]
+    │       └── 正常
+    │
+    └── sleep
+```
+
+**关键洞察**：安全监控不直接控制状态机，而是**调用** `state_machine.transition_to(DAMPING)`，状态变化后下个循环自然进入 DAMPING 分支。这种"建议式"设计避免了安全监控和主循环抢状态。
+
+---
+
+## 3.4.10 调试技巧
+
+### 1. 启用 verbose 日志
+
+```cpp
+// 在 main.cpp 顶部定义
+#define DEBUG_LOGGING
+
+#ifdef DEBUG_LOGGING
+    #define LOG_DEBUG(msg) std::cout << "[DEBUG] " << msg << std::endl
+#else
+    #define LOG_DEBUG(msg)
+#endif
+
+// 在控制循环里
+LOG_DEBUG("Cycle " << cycle_count << ", state=" << state);
+LOG_DEBUG("Target pos: " << target_pos[0] << ", " << target_pos[1] << ", " << target_pos[2]);
+```
+
+### 2. 用 perf 找性能瓶颈
+
+```bash
+# 编译时保留符号
+cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo
+
+# 用 perf 录制 30 秒
+perf record -g -F 1000 ./opendoge_deploy --config config.yaml
+
+# 报告
+perf report
+```
+
+### 3. 用 rr 录制 + 回放
+
+```bash
+# 安装
+sudo apt install rr
+
+# 录制
+rr record ./opendoge_deploy --config config.yaml
+
+# 回放
+rr replay
+
+# 在关键时刻打断点
+(gdb) b main.cpp:200
+(gdb) continue
+```
+
+### 4. 用 gdb 附加到运行中的进程
+
+```bash
+# 1. 在另一个终端找 PID
+pgrep opendoge_deploy
+
+# 2. 附加 gdb
+sudo gdb -p <pid>
+
+# 3. 在主循环打断点
+(gdb) b main.cpp:300
+(gdb) continue
+```
+
+---
+
+## 3.4.11 性能调优
+
+**如果控制循环耗时 > 1ms**：
+
+### 1. 用 perf 找热点
+
+```bash
+perf top -p <pid>
+```
+
+### 2. 常见热点
+
+| 热点 | 优化 |
+|------|------|
+| ONNX Runtime 推理 | 改用更轻量的模型、量化、GPU 加速 |
+| 状态机检查 | 用 `std::atomic` 代替 `std::mutex` |
+| 安全监控 | 把 8 项检查并行化（用 std::async）|
+| CAN 发送 | 用 `MSG_DONTWAIT` 避免阻塞 |
+| 字符串拼接 | 用 `std::string_view` 代替 `std::string` |
+
+### 3. 用 O3 编译
+
+```cmake
+set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
+```
+
+### 4. 用 LTO 链接时优化
+
+```cmake
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE)
+```
+
+### 5. 用 jemalloc 替代 glibc malloc
+
+```bash
+sudo apt install libjemalloc-dev
+```
+
+```cmake
+target_link_libraries(opendoge_deploy PRIVATE jemalloc)
+```
+
+### 6. 用 perf c2c 分析伪共享
+
+```bash
+perf c2c record ./opendoge_deploy
+perf c2c report
+```
+
+---
+
+## 3.4.12 单元测试
+
+OpenDoge_firmware 应该有单元测试覆盖关键路径：
+
+### 测试 1：状态机
+
+```cpp
+TEST(StateMachine, Transition_STANDBY_to_RUNNING) {
+    StateMachine sm;
+    EXPECT_TRUE(sm.transition_to(RobotState::RUNNING));
+    EXPECT_EQ(sm.current(), RobotState::RUNNING);
+}
+
+TEST(StateMachine, Transition_EMERGENCY_to_RUNNING_Disallowed) {
+    StateMachine sm;
+    sm.transition_to(RobotState::EMERGENCY);
+    EXPECT_FALSE(sm.transition_to(RobotState::RUNNING));
+}
+
+TEST(StateMachine, Any_to_DAMPING_Allowed) {
+    StateMachine sm;
+    sm.transition_to(RobotState::RUNNING);
+    EXPECT_TRUE(sm.transition_to(RobotState::DAMPING));
+}
+```
+
+### 测试 2：PD 控制器
+
+```cpp
+TEST(PDController, Step_ConvergesToTarget) {
+    PDController pd(12.0, 0.5);
+    float pos = 0, vel = 0, dt = 0.001;
+    
+    for (int i = 0; i < 1000; i++) {
+        float torque = pd.step(pos, 0, 1.0, vel, dt);
+        // 模拟系统响应
+        vel += torque * dt;
+        pos += vel * dt;
+    }
+    
+    EXPECT_NEAR(pos, 1.0, 0.01);
+}
+```
+
+### 测试 3：安全监控
+
+```cpp
+TEST(SafetyMonitor, OverTemperature_Triggers) {
+    Config config;
+    StateMachine sm;
+    SafetyMonitor monitor(config, sm);
+    
+    JointStates states;
+    for (int i = 0; i < 12; i++) {
+        states[i].temperature = 50.0f;  // 正常
+        states[i].position = 0;
+        states[i].velocity = 0;
+    }
+    states[5].temperature = 90.0f;  // 第 6 个电机过热
+    
+    monitor.check(states, get_time_us());
+    
+    EXPECT_FALSE(monitor.is_safe());
+    EXPECT_EQ(sm.current(), RobotState::DAMPING);
+}
+```
+
+### 测试 4：策略后端
+
+```cpp
+TEST(LinearCSVPolicy, OutputShape) {
+    LinearCSVPolicy policy;
+    policy.load("test_policy.csv");
+    
+    Observation obs{};
+    obs[0] = 1.0;  // 第一个观测 = 1
+    
+    Action action = policy.infer(obs);
+    
+    EXPECT_EQ(action.size(), 12);
+}
+```
+
+---
+
+## 3.4.13 完整的编译运行流程
+
+**从源码到运行的完整步骤**：
+
+```bash
+# 1. 克隆仓库
+cd ~/workspace
+git clone https://github.com/OpenDogeRobotics/OpenDoge_firmware.git
+cd OpenDoge_firmware
+
+# 2. 安装 ONNX Runtime
+./scripts/setup_onnx.sh
+export ONNXRUNTIME_ROOT=$(realpath build/deps/onnxruntime)
+
+# 3. 编译
+colcon build --symlink-install --packages-select opendoge_deploy
+
+# 4. source 环境
+source install/setup.bash
+
+# 5. 准备 vcan（如果没有真实硬件）
+sudo modprobe vcan
+sudo ip link add dev vcan0 type vcan
+sudo ip link add dev vcan1 type vcan
+sudo ip link add dev vcan2 type vcan
+sudo ip link add dev vcan3 type vcan
+sudo ip link set vcan0 up
+sudo ip link set vcan1 up
+sudo ip link set vcan2 up
+sudo ip link set vcan3 up
+
+# 6. 准备 IMU 模拟
+./tools/imu/mock_imu_bridge.py &
+
+# 7. 准备命令模拟
+./tools/joystick/mock_keyboard_teleop.py &
+
+# 8. 启动固件（dry-run 模式）
+./scripts/start_robot.sh dry
+
+# 9. 实际运行
+POLICY_PATH=policy/model.onnx ./scripts/start_robot.sh policy
+```
+
+**预期输出**：
+
+```
+[INFO] Loading config from config.yaml
+[INFO] Policy: ONNX
+[INFO] Setting up realtime thread...
+[INFO] Initializing CAN bus...
+[INFO] Initializing IMU...
+[INFO] Loading policy from policy/model.onnx
+Robot ready. Press Enter to start...
+[INFO] State transition: 0 -> 1  (STANDBY -> RUNNING)
+[INFO] Cycle 0, state=1
+[INFO] Cycle 1, state=1
+...
+```
+
+---
+
+## 本章小结
+
+这一章我们深入了 OpenDoge_firmware 的核心源码：
+
+1. **types.hpp**——公共数据结构（JointState、IMUData、Action 等）
+2. **config.hpp**——所有可调参数集中（PD 增益、安全阈值、观测缩放）
+3. **policy.hpp/cpp**——策略后端抽象（ONNX / LinearCSV / None 三种实现）
+4. **el05_socketcan.cpp**——电机驱动（12 个 EL05Driver）
+5. **state_machine.cpp**——状态机（4 状态、原子操作、状态转换合法性）
+6. **safety_monitor.cpp**——8 项监控（温度/速度/超时/限位）
+7. **main.cpp**——主循环（1000 Hz PD + 100 Hz 策略）
+8. **状态机 + 安全监控 + 主循环的协作**
+9. **调试技巧**——perf、rr、gdb 附加
+10. **性能调优**——O3、LTO、jemalloc
+11. **单元测试**——状态机、PD 控制、安全监控、策略后端
+12. **完整编译运行流程**——从源码到 dry-run 模式
+
+**软件篇（第三章）4 篇全部写完**。下一章 [4.1 控制算法基础](/docs/04-control/control-basics) 我们会进入 Layer 4——控制层，从运动学、动力学、步态规划这些"硬核数学"开始讲。

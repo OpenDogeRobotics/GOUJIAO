@@ -1,95 +1,821 @@
 ---
-title: 软件架构
-description: 了解大狗的分层软件架构
+title: 软件架构总览
+description: OpenDoge 五层软件架构、进程模型、状态机设计
 ---
 
-# 软件架构 🏛️
+# 软件架构总览 🏛️
 
-良好的软件架构是机器人系统稳定运行的基础。大狗采用经典的分层架构，确保各模块职责清晰、耦合度低。
+## 这一章在干嘛
 
-## 架构层次
+第二章你学了 OpenDoge 的物理底座——硬件。这一章进入 Layer 3——**软件**。
 
-### 1. 硬件抽象层 (HAL)
+读完这一章你应该得到：
 
-提供统一的硬件访问接口，屏蔽底层差异。
+1. **理解五层软件架构**——从硬件抽象到 AI 策略的完整分层
+2. **掌握 OpenDoge_firmware 的进程模型**——单进程 vs 多进程、为什么选单进程
+3. **看懂状态机设计**——待机 / 运行 / 阻尼 / 急停四种状态的切换
+4. **能跑通固件编译**——在 RK3588 上 colcon build 出可执行文件
+
+---
+
+## 3.1.1 OpenDoge 软件栈全景
+
+OpenDoge 的软件栈是经典的分层架构，从下到上分 5 层：
+
+```
+┌─────────────────────────────────────────────────────┐
+│  Layer 5 · AI 策略层                                 │
+│  - ONNX Runtime 推理（PPO + LSTM）                   │
+│  - 100 Hz 输出 12 维目标关节位置                      │
+│  - 部署: ONNX Runtime CPU @ RK3588 NPU              │
+├─────────────────────────────────────────────────────┤
+│  Layer 4 · 控制层                                    │
+│  - PD 控制器（kpkd 位置环 + 速度环）                  │
+│  - 1000 Hz 闭环控制                                   │
+│  - 状态估计（EKF 融合 IMU + 关节编码器）               │
+├─────────────────────────────────────────────────────┤
+│  Layer 3 · 通信层                                     │
+│  - SocketCAN 驱动（Linux 内核）                       │
+│  - 串口驱动（DM-IMU-L1）                              │
+│  - USB 设备驱动（USB2CAN 适配器）                      │
+├─────────────────────────────────────────────────────┤
+│  Layer 2 · 操作系统层                                  │
+│  - Ubuntu 22.04 LTS                                  │
+│  - PREEMPT_RT 实时内核（可选）                       │
+│  - SCHED_FIFO 实时调度                                │
+├─────────────────────────────────────────────────────┤
+│  Layer 1 · 硬件抽象层（HAL）                          │
+│  - EL05 电机协议驱动（el05_socketcan.cpp）            │
+│  - IMU 数据解析（dm_imu_bridge.py）                    │
+│  - 策略后端抽象（policy.cpp，ONNX / linear_csv / none）│
+└─────────────────────────────────────────────────────┘
+```
+
+**关键设计原则**：
+
+1. **依赖方向严格向下**——上层不直接调用下层细节，通过抽象接口
+2. **关键路径无 ROS 依赖**——运行时只有 `opendoge_deploy` 一个 C++ 二进制，不依赖 ROS2 daemon
+3. **策略后端可插拔**——同一套控制循环支持 ONNX、linear CSV、纯阻尼三种模式
+4. **安全优先**——所有状态切换都要走"安全检查"
+
+---
+
+## 3.1.2 进程模型：为什么是单进程
+
+OpenDoge_firmware 选择了**单进程架构**——`opendoge_deploy` 一个二进制搞定所有事情。这跟大多数 ROS2 项目的"多节点分布式"思路完全不同。
+
+### 单进程 vs 多进程对比
+
+| 维度 | 单进程（OpenDoge）| 多进程（典型 ROS2）|
+|------|------------------|------------------|
+| 进程数 | 1 | 5-10 |
+| 通信 | 函数调用（零开销）| ROS2 topic/service（毫秒级）|
+| 启动时间 | < 1s | 5-10s |
+| 调试难度 | 中（一个进程）| 高（多个节点）|
+| 实时性 | 高（可控）| 中（依赖 DDS）|
+| 故障隔离 | 差（一个挂全挂）| 好（节点可重启）|
+| 模块化 | 弱（编译时耦合）| 强（运行时解耦）|
+
+**OpenDoge 选单进程的理由**：
+
+1. **实时性**——控制循环必须在 1ms 内完成，多进程通信开销会破坏这个约束
+2. **简化部署**——一个二进制拷贝到 RK3588 就能跑，不用装 ROS2 daemon
+3. **降低复杂度**——学员不用学 ROS2 节点生命周期管理
+4. **故障模式清晰**——要么整个进程活着，要么整个挂了，不需要处理"节点崩溃但其他节点还在"的复杂场景
+
+### 进程内的线程划分
+
+虽然是单进程，但内部用了**多线程**做职责分离：
 
 ```cpp
-// HAL 接口示例
-class HALInterface {
+// OpenDoge_firmware 内部线程划分
+std::thread state_machine_thread;   // 状态机线程（10 Hz）
+std::thread imu_thread;             // IMU 采集线程（500 Hz）
+std::thread control_thread;         // 控制循环线程（1000 Hz）
+std::thread policy_thread;          // 策略推理线程（100 Hz）
+std::thread can_tx_thread;          // CAN 发送线程（异步）
+std::thread can_rx_thread;          // CAN 接收线程（异步）
+std::thread command_thread;         // 命令监听线程（100 Hz）
+```
+
+**关键设计**：
+
+- **控制循环线程**——主线程，**绑定到特定 CPU 核心 + SCHED_FIFO 优先级 99**
+- **IMU 采集线程**——独立线程，避免阻塞控制循环
+- **策略推理线程**——独立线程，避免 ONNX 推理的 5-10ms 延迟影响控制循环
+- **CAN 收发**——独立线程，处理异步 CAN 通信
+- **状态机线程**——低速线程（10 Hz），处理状态切换
+- **命令监听**——独立线程，监听手柄/键盘输入
+
+**线程间通信用 lock-free 队列**：
+
+```cpp
+// 无锁单生产者单消费者队列
+template<typename T, size_t N>
+class SPSCRingBuffer {
+    T buffer_[N];
+    std::atomic<size_t> head_{0};
+    std::atomic<size_t> tail_{0};
 public:
-    virtual bool init() = 0;
-    virtual bool readGPIO(int pin) = 0;
-    virtual bool writeGPIO(int pin, bool value) = 0;
-    virtual int readSPI(int device, uint8_t* data, int len) = 0;
-    virtual int readI2C(int device, uint8_t reg, uint8_t* data, int len) = 0;
+    bool push(const T& item) {
+        size_t head = head_.load(std::memory_order_relaxed);
+        size_t next = (head + 1) % N;
+        if (next == tail_.load(std::memory_order_acquire)) {
+            return false;  // 满
+        }
+        buffer_[head] = item;
+        head_.store(next, std::memory_order_release);
+        return true;
+    }
+    // pop() 类似
 };
 ```
 
-### 2. 驱动层 (Drivers)
+**为什么不直接用 ROS2 topic**：因为 ROS2 的 DDS 通信延迟在毫秒级，对 1ms 控制循环来说太重。
 
-实现具体硬件设备的驱动程序。
+---
 
-| 驱动模块 | 功能 | 文件 |
-|----------|------|------|
-| MotorDriver | 电机控制与状态读取 | `drivers/motor.cpp` |
-| IMUDriver | IMU 数据采集 | `drivers/imu.cpp` |
-| EncoderDriver | 编码器读取 | `drivers/encoder.cpp` |
-| PowerManager | 电池管理与监控 | `drivers/power.cpp` |
+## 3.1.3 状态机设计
 
-### 3. 中间件层 (Middleware)
+OpenDoge_firmware 把机器人的运行状态分成 4 个，每个状态有明确的进入条件和退出条件：
 
-提供进程间通信和任务调度。
+```
+        ┌──────────┐
+        │  STANDBY │ ← 初始状态
+        └─────┬────┘
+              │ 收到 start 命令
+              ▼
+        ┌──────────┐
+        │ RUNNING  │ ← 正常控制
+        └─────┬────┘
+              │ 收到 damp 命令
+              │ 或 电机故障
+              │ 或 急停
+              ▼
+        ┌──────────┐
+        │ DAMPING  │ ← 阻尼模式
+        └─────┬────┘
+              │ 电机恢复
+              │ 或 用户取消
+              ▼
+        ┌──────────┐
+        │ EMERGENCY│ ← 急停
+        └──────────┘
+```
+
+### 状态机定义
 
 ```cpp
-// ROS2 节点示例
-class DagouNode : public rclcpp::Node {
+enum class RobotState {
+    STANDBY,     // 待机：电机使能但不输出力矩
+    RUNNING,     // 运行：PD 控制 + 策略推理
+    DAMPING,     // 阻尼：电机输出 0 力矩，机械阻尼
+    EMERGENCY    // 急停：电机掉电，CAN 通信关闭
+};
+```
+
+### 状态转换矩阵
+
+| 当前状态 | 事件 | 目标状态 | 动作 |
+|---------|------|---------|------|
+| STANDBY | 收到 start 命令 | RUNNING | 加载策略，电机使能 |
+| STANDBY | 收到 emergency | EMERGENCY | 电机掉电 |
+| RUNNING | 收到 damp 命令 | DAMPING | 策略输出 0，电机使能但无控制 |
+| RUNNING | 电机故障 | DAMPING | 记录故障日志，进入阻尼 |
+| RUNNING | 收到 emergency | EMERGENCY | 电机掉电 |
+| DAMPING | 电机恢复 | STANDBY | 重置状态 |
+| DAMPING | 收到 start | RUNNING | 重新加载策略 |
+| DAMPING | 收到 emergency | EMERGENCY | 电机掉电 |
+| EMERGENCY | 手动复位 | STANDBY | 重新使能 |
+
+### 状态机实现
+
+```cpp
+class StateMachine {
+    RobotState state_ = RobotState::STANDBY;
+    std::mutex state_mutex_;
+    
 public:
-    DagouNode() : Node("dagou_robot") {
-        // 创建发布者和订阅者
-        imu_pub_ = create_publisher<sensor_msgs::msg::Imu>("imu/data", 10);
-        cmd_sub_ = create_subscription<std_msgs::msg::Float64MultiArray>(
-            "joint_commands", 10, 
-            std::bind(&DagouNode::cmdCallback, this, _1));
+    void transition(RobotState new_state) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (can_transition(state_, new_state)) {
+            on_exit(state_);
+            state_ = new_state;
+            on_enter(state_);
+        }
+    }
+    
+    RobotState current() {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        return state_;
+    }
+    
+private:
+    bool can_transition(RobotState from, RobotState to) {
+        // 实现状态转换矩阵
+        if (from == RobotState::EMERGENCY && to != RobotState::STANDBY) {
+            return false;  // 急停必须先手动复位
+        }
+        return true;
+    }
+    
+    void on_enter(RobotState state) {
+        switch (state) {
+            case RobotState::STANDBY:
+                // 电机使能但不上电
+                enable_motors(false);
+                break;
+            case RobotState::RUNNING:
+                // 加载策略
+                load_policy();
+                enable_motors(true);
+                break;
+            case RobotState::DAMPING:
+                // 阻尼模式
+                set_zero_torque();
+                break;
+            case RobotState::EMERGENCY:
+                // 掉电
+                disable_motors();
+                break;
+        }
     }
 };
 ```
 
-### 4. 应用层 (Application)
+---
 
-实现具体的机器人行为。
+## 3.1.4 关键设计模式
 
-<Cards>
-  <Card title="状态机" href="#">
-    管理机器人运行状态（待机、行走、跌倒恢复等）
-  </Card>
-  <Card title="控制器" href="#">
-    实现具体的控制算法（MPC、WBC 等）
-  </Card>
-  <Card title="任务规划" href="#">
-    高级行为决策和路径规划
-  </Card>
-</Cards>
+OpenDoge_firmware 用到了几个经典的设计模式：
 
-## 线程模型
+### 策略模式（Strategy Pattern）
+
+**核心思想**：把"策略"抽象成可替换的接口，运行时可以切换不同的实现。
+
+```cpp
+// 抽象策略接口
+class PolicyBackend {
+public:
+    virtual ~PolicyBackend() = default;
+    virtual bool load(const std::string& model_path) = 0;
+    virtual std::array<float, 12> infer(
+        const std::array<float, 45>& obs) = 0;
+};
+
+// ONNX 策略实现
+class ONNXPolicy : public PolicyBackend {
+    Ort::Env env_;
+    Ort::Session session_;
+public:
+    std::array<float, 12> infer(
+        const std::array<float, 45>& obs) override {
+        // ONNX Runtime 推理
+        auto output = session_.Run(...);
+        return std::array<float, 12>{...};
+    }
+};
+
+// 简单线性策略（用于调试）
+class LinearCSVPolicy : public PolicyBackend {
+    Eigen::Matrix<float, 12, 45> weights_;
+public:
+    std::array<float, 12> infer(
+        const std::array<float, 45>& obs) override {
+        // y = W * x
+        Eigen::Matrix<float, 12, 1> y = weights_ * ...;
+        return std::array<float, 12>{...};
+    }
+};
+
+// 阻尼模式（无策略）
+class NoPolicy : public PolicyBackend {
+public:
+    std::array<float, 12> infer(
+        const std::array<float, 45>& obs) override {
+        // 输出默认站姿
+        return default_stand_pose_;
+    }
+};
+```
+
+**使用场景**：
+
+```cpp
+// main.cpp 中根据配置选择策略
+std::unique_ptr<PolicyBackend> policy;
+
+if (config.policy_type == "onnx") {
+    policy = std::make_unique<ONNXPolicy>();
+} else if (config.policy_type == "linear_csv") {
+    policy = std::make_unique<LinearCSVPolicy>();
+} else {
+    policy = std::make_unique<NoPolicy>();
+}
+
+policy->load(config.model_path);
+
+// 控制循环中调用
+auto action = policy->infer(obs);
+```
+
+**好处**：
+
+- **dry-run 模式**可以用 `NoPolicy`，不需要 ONNX 模型就能跑
+- **调试模式**可以用 `LinearCSVPolicy`，跑得快可复现
+- **生产模式**用 `ONNXPolicy`，跑真实策略
+
+### RAII 资源管理
+
+OpenDoge_firmware 严格用 RAII 管理所有硬件资源：
+
+```cpp
+class CANInterface {
+    int socket_fd_ = -1;
+public:
+    CANInterface(const std::string& name, int bitrate) {
+        socket_fd_ = socket(PF_CAN, SOCK_RAW, CAN_RAW);
+        // ... 绑定到 can0
+    }
+    ~CANInterface() {
+        if (socket_fd_ >= 0) {
+            close(socket_fd_);
+        }
+    }
+    
+    bool send(const can_frame& frame) {
+        return write(socket_fd_, &frame, sizeof(frame)) > 0;
+    }
+};
+```
+
+**好处**：
+
+- 异常发生时资源自动释放
+- 不会忘记 close 句柄
+- 线程安全更容易保证
+
+### 配置类（Config Class）
+
+所有可调参数集中在 `Config` 类里：
+
+```cpp
+struct Config {
+    // 硬件配置
+    std::array<int, 4> can_bitrate = {1000000, 1000000, 1000000, 1000000};
+    std::string imu_port = "/dev/ttyUSB0";
+    
+    // 策略配置
+    std::string policy_type = "onnx";
+    std::string model_path = "policy/model.onnx";
+    float action_scale = 0.30f;
+    
+    // PD 增益
+    std::array<float, 12> kp = {12.0f, 12.0f, 12.0f, ...};
+    std::array<float, 12> kd = {0.5f, 0.5f, 0.5f, ...};
+    
+    // 控制频率
+    int control_freq = 1000;  // Hz
+    int policy_freq = 100;    // Hz
+    
+    // 安全阈值
+    float max_torque = 20.0f;  // Nm
+    float max_temperature = 80.0f;  // °C
+    
+    // 观测缩放
+    std::array<float, 45> obs_scales = {...};
+};
+```
+
+**好处**：
+
+- 一个地方改所有配置
+- 容易序列化成 YAML 文件
+- 方便做不同实验的对比
+
+---
+
+## 3.1.5 实时性设计
+
+**关键问题**：1kHz 控制循环必须在 1ms 内完成所有计算。但 Linux 是个分时操作系统，怎么保证？
+
+### 三个关键技术
+
+#### 技术 1：PREEMPT_RT 内核
+
+**普通 Linux 内核**：调度延迟可能 1-10ms（最坏情况）
+
+**PREEMPT_RT 内核**：调度延迟 < 100μs
+
+```bash
+# 安装 PREEMPT_RT 内核（Ubuntu 22.04）
+sudo apt install linux-image-rt-amd64
+sudo reboot
+```
+
+**验证**：
+
+```bash
+uname -r
+# 应该看到 rt 后缀，例如 5.15.0-rt-amd64
+```
+
+#### 技术 2：SCHED_FIFO 调度策略
+
+```cpp
+#include <sched.h>
+
+void set_realtime_priority() {
+    struct sched_param param;
+    param.sched_priority = 99;  // 最高优先级
+    if (sched_setscheduler(0, SCHED_FIFO, &param) != 0) {
+        std::cerr << "Failed to set SCHED_FIFO" << std::endl;
+    }
+}
+```
+
+**SCHED_FIFO 效果**：
+
+- 当前线程运行直到：
+  1. 主动让出（sleep/yield）
+  2. 被更高优先级线程抢占
+  3. 退出
+- 同优先级线程按 FIFO 顺序
+- **永远不会被同/低优先级线程打断**
+
+#### 技术 3：mlockall 内存锁定
+
+```cpp
+#include <sys/mman.h>
+
+void lock_memory() {
+    // 锁定所有内存到物理 RAM，禁止 swap
+    if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
+        std::cerr << "Failed to mlockall" << std::endl;
+    }
+}
+```
+
+**为什么需要 mlockall**：
+
+- **避免页错误**——内存被 swap 到磁盘时，访问会触发页错误（毫秒级延迟）
+- **避免内存分配**——动态内存分配在 1ms 控制循环里太慢
+- **保证确定性**——所有内存访问时间可预测
+
+### 实时线程的完整初始化
+
+```cpp
+void setup_realtime_thread() {
+    // 1. 内存锁定
+    if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
+        std::cerr << "mlockall failed" << std::endl;
+    }
+    
+    // 2. 设置实时调度
+    struct sched_param param;
+    param.sched_priority = 99;
+    if (sched_setscheduler(0, SCHED_FIFO, &param) != 0) {
+        std::cerr << "sched_setscheduler failed" << std::endl;
+    }
+    
+    // 3. 绑定到特定 CPU 核心
+    cpu_set_t cpuset;
+    CPU_ZERO(&cpuset);
+    CPU_SET(2, &cpuset);  // 绑定到核心 2
+    if (sched_setaffinity(0, sizeof(cpuset), &cpuset) != 0) {
+        std::cerr << "sched_setaffinity failed" << std::endl;
+    }
+    
+    // 4. 预分配所有内存（避免运行时分配）
+    // 见下面"内存预分配"节
+}
+```
+
+### 内存预分配
+
+**关键原则**：1ms 控制循环内**不能**调用 `new` 或 `malloc`——这些操作可能耗时 100μs 以上。
+
+```cpp
+// ❌ 错误：在控制循环里 new 对象
+void control_loop() {
+    while (running) {
+        auto obs = new Observation();  // 危险！
+        // ...
+        delete obs;  // 危险！
+    }
+}
+
+// ✅ 正确：所有对象在循环外预分配
+class ControlLoop {
+    Observation obs_;           // 栈上分配
+    Action action_;             // 栈上分配
+    std::vector<float> buffer_;  // 预分配
+public:
+    void run() {
+        // 一次性分配所有内存
+        buffer_.reserve(1024);
+        
+        while (running) {
+            // 复用预分配的对象
+            read_sensors(obs_);
+            auto action = policy_.infer(obs_);
+            apply_control(action);
+        }
+    }
+};
+```
+
+**关键技巧**：
+
+- 栈上对象比堆上对象快（避免指针追踪）
+- 预分配 vector/map 的容量
+- 避免 STL 容器的拷贝（用 move 语义或引用）
+- 避免字符串操作（用 const char* 替代 std::string）
+
+---
+
+## 3.1.6 安全设计
+
+**核心原则**：**任何时候发生异常，立刻进入阻尼模式**。
+
+### 安全监控项
+
+| 监控项 | 阈值 | 触发后动作 |
+|--------|------|----------|
+| 电机温度 | > 80°C | 进入阻尼模式 |
+| 电机电流 | > 持续 2x 额定 | 进入阻尼模式 |
+| 电池电压 | < 18V（6S 满电 25.2V）| 紧急告警 |
+| CAN 通信 | 连续 100ms 丢帧 | 进入阻尼模式 |
+| IMU 数据 | 数据范围异常 | 进入阻尼模式 |
+| 关节位置 | 超出限位 | 进入阻尼模式 |
+| 控制循环耗时 | > 0.8ms | 告警（接近 1ms 限制）|
+| 用户急停 | 收到急停命令 | 立即进入急停 |
+
+### 安全监控实现
+
+```cpp
+class SafetyMonitor {
+    std::atomic<bool> is_safe_{true};
+    std::string fault_message_;
+    
+public:
+    void check_motor_temperature(const std::array<float, 12>& temps) {
+        for (int i = 0; i < 12; i++) {
+            if (temps[i] > 80.0f) {
+                trigger_fault("Motor " + std::to_string(i) + 
+                             " over temperature: " + 
+                             std::to_string(temps[i]));
+                return;
+            }
+        }
+    }
+    
+    void check_can_health(uint64_t last_can_timestamp_us) {
+        auto now = get_time_us();
+        if (now - last_can_timestamp_us > 100000) {  // 100ms
+            trigger_fault("CAN communication timeout");
+        }
+    }
+    
+    void check_joint_limits(const std::array<float, 12>& positions) {
+        for (int i = 0; i < 12; i++) {
+            if (positions[i] < joint_min_[i] || 
+                positions[i] > joint_max_[i]) {
+                trigger_fault("Joint " + std::to_string(i) + 
+                             " out of range: " + 
+                             std::to_string(positions[i]));
+                return;
+            }
+        }
+    }
+    
+    void trigger_fault(const std::string& msg) {
+        is_safe_ = false;
+        fault_message_ = msg;
+        std::cerr << "FAULT: " << msg << std::endl;
+        state_machine_.transition(RobotState::DAMPING);
+    }
+};
+```
+
+### 急停按钮
+
+**关键设计**：急停按钮必须**硬件级**响应，不依赖软件。
 
 ```
-┌─────────────────────────────────────────┐
-│  主线程 (1kHz): 实时控制循环              │
-│  ├── 读取传感器数据                       │
-│  ├── 执行控制算法                         │
-│  └── 输出电机指令                         │
-├─────────────────────────────────────────┤
-│  通信线程 (100Hz): 数据交换               │
-│  ├── 发布 ROS 话题                        │
-│  └── 处理外部命令                         │
-├─────────────────────────────────────────┤
-│  监控线程 (10Hz): 系统状态               │
-│  ├── 电池监控                             │
-│  ├── 温度监控                             │
-│  └── 故障检测                             │
-└─────────────────────────────────────────┘
+        急停按钮 ──→ 硬件中断 ──→ 切断电机使能信号
+                          ↓
+                       软件收到急停事件 ──→ 记录日志
+```
+
+软件急停的延迟（即使只有 1ms）也可能在高速运动时让狗子摔坏。**关键安全功能必须靠硬件**。
+
+---
+
+## 3.1.7 代码组织
+
+OpenDoge_firmware 的目录结构：
+
+```
+OpenDoge_firmware/
+├── src/
+│   └── opendoge_deploy/                 # 主工程
+│       ├── src/
+│       │   ├── main.cpp                 # 入口：初始化 + 主循环
+│       │   ├── el05_socketcan.cpp       # EL05 电机驱动
+│       │   ├── el05_socketcan.hpp       # 头文件
+│       │   ├── onnx_policy.cpp          # ONNX 策略后端
+│       │   ├── onnx_policy.hpp
+│       │   ├── policy.cpp               # 策略后端抽象
+│       │   ├── policy.hpp
+│       │   ├── runtime_io.cpp           # 命令/IMU 文件 I/O
+│       │   ├── runtime_io.hpp
+│       │   ├── safety_monitor.cpp       # 安全监控
+│       │   ├── safety_monitor.hpp
+│       │   ├── state_machine.cpp        # 状态机
+│       │   ├── state_machine.hpp
+│       │   ├── types.hpp                # 公共类型定义
+│       │   └── config.hpp               # 配置参数
+│       ├── include/
+│       │   └── opendoge_deploy/         # 公共头文件
+│       ├── package.xml                  # ROS2 包描述（仅用于 colcon 构建）
+│       └── CMakeLists.txt
+├── scripts/
+│   ├── setup_can.sh                     # 配置 4 路 CAN
+│   ├── setup_vcan.sh                    # 配置虚拟 CAN
+│   ├── setup_onnx.sh                    # 下载安装 ONNX Runtime
+│   ├── start_robot.sh                   # 一键启动脚本
+│   └── motor_test.sh                    # 电机测试脚本
+├── tools/
+│   ├── el05/                            # 电机测试工具
+│   ├── imu/dm_imu_bridge.py             # IMU 桥接进程
+│   ├── joystick/                        # 手柄桥接进程
+│   └── usb2can/                         # USB2CAN 示例
+├── policy/                              # ONNX 模型文件
+├── docs/                                # 参考文档
+├── Changelog/
+│   └── Codex.md                         # 变更日志
+├── requirements.txt                     # Python 依赖
+└── README.md
+```
+
+**设计原则**：
+
+- **每个 .cpp 都有对应的 .h**——头文件暴露接口，源文件隐藏实现
+- **公共类型集中在 types.hpp**——避免循环依赖
+- **配置参数集中在 config.hpp**——方便调参
+- **测试工具在 tools/ 下**——不污染主工程
+
+---
+
+## 3.1.8 构建系统：colcon + CMake
+
+OpenDoge_firmware 用 colcon 构建（ROS2 标准的构建工具）：
+
+### CMakeLists.txt 核心
+
+```cmake
+cmake_minimum_required(VERSION 3.16)
+project(opendoge_deploy LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# 编译选项：严格 + 优化
+add_compile_options(-Wall -Wextra -Wpedantic -O2)
+
+# 查找依赖
+find_package(Threads REQUIRED)
+
+# ONNX Runtime 路径（用户设置）
+if(DEFINED ENV{ONNXRUNTIME_ROOT})
+    set(ONNXRUNTIME_DIR $ENV{ONNXRUNTIME_ROOT})
+    include_directories(${ONNXRUNTIME_DIR}/include)
+    link_directories(${ONNXRUNTIME_DIR}/lib)
+endif()
+
+# 链接数学库
+find_library(M_LIB m)
+if(NOT M_LIB)
+    message(FATAL_ERROR "Math library 'm' not found")
+endif()
+
+# 创建可执行文件
+add_executable(opendoge_deploy
+    src/main.cpp
+    src/el05_socketcan.cpp
+    src/onnx_policy.cpp
+    src/policy.cpp
+    src/runtime_io.cpp
+    src/safety_monitor.cpp
+    src/state_machine.cpp
+)
+
+target_link_libraries(opendoge_deploy
+    PRIVATE
+        Threads::Threads
+        ${M_LIB}
+        onnxruntime       # ONNX Runtime
+)
+
+# 安装规则
+install(TARGETS opendoge_deploy
+    RUNTIME DESTINATION lib/${PROJECT_NAME}
+)
+```
+
+### 构建步骤
+
+```bash
+# 1. 安装依赖
+cd ~/workspace/OpenDoge_firmware
+./scripts/setup_onnx.sh
+./scripts/setup_can.sh  # 需要 USB2CAN 硬件
+export ONNXRUNTIME_ROOT=$(realpath build/deps/onnxruntime)
+
+# 2. colcon build
+colcon build --symlink-install --packages-select opendoge_deploy
+
+# 3. source 环境
+source install/setup.bash
+
+# 4. 跑起来（dry-run 模式，无需硬件）
+./scripts/start_robot.sh dry
+
+# 5. 跑起来（ONNX 策略）
+POLICY_PATH=policy/model.onnx ./scripts/start_robot.sh policy
 ```
 
 ---
 
-> 📚 下一步: [通信协议](/docs/03-software/communication)
+## 3.1.9 启动流程
+
+OpenDoge_firmware 启动时的完整流程：
+
+```
+main()
+  │
+  ├─ 1. 解析命令行参数
+  │     - --policy-type: onnx | linear_csv | none
+  │     - --model-path: ONNX 模型路径
+  │     - --config: 配置文件路径
+  │
+  ├─ 2. 初始化日志
+  │     - 创建日志目录
+  │     - 设置日志级别
+  │
+  ├─ 3. 加载配置
+  │     - 读取 config.yaml
+  │     - 应用默认值
+  │
+  ├─ 4. 初始化硬件
+  │     - 打开 4 路 CAN 接口
+  │     - 打开 IMU 串口
+  │     - 检测 USB2CAN 适配器
+  │
+  ├─ 5. 初始化电机
+  │     - 12 个电机进入操作模式
+  │     - 设置 PD 参数
+  │     - 读取初始位置
+  │
+  ├─ 6. 初始化策略
+  │     - 加载 ONNX 模型
+  │     - 验证输入输出维度
+  │
+  ├─ 7. 启动后台线程
+  │     - IMU 采集线程
+  │     - CAN 接收线程
+  │     - 命令监听线程
+  │     - 状态机线程
+  │
+  ├─ 8. 进入控制循环（主线程，1000 Hz）
+  │     - 读取传感器
+  │     - 100 Hz：跑策略
+  │     - 1000 Hz：PD 控制
+  │     - 发送 CAN 命令
+  │     - 安全检查
+  │
+  └─ 9. 信号处理（SIGINT）
+        - 安全关闭所有线程
+        - 电机进入阻尼
+        - 关闭 CAN 接口
+        - 退出
+```
+
+---
+
+## 本章小结
+
+这一章我们建立了 OpenDoge 软件层的全局认知：
+
+1. **五层软件架构**——HAL / 操作系统 / 通信 / 控制 / AI
+2. **单进程架构**——`opendoge_deploy` 一个二进制搞定所有事情
+3. **4 个状态**——STANDBY / RUNNING / DAMPING / EMERGENCY
+4. **关键设计模式**——策略模式、RAII、配置类
+5. **实时性设计**——PREEMPT_RT + SCHED_FIFO + mlockall
+6. **安全设计**——8 项监控 + 急停硬件级响应
+7. **代码组织**——每个 .cpp 配 .h，公共类型集中
+8. **构建系统**——colcon + CMake
+9. **启动流程**——从 main() 到控制循环的完整 9 步
+
+下一章 [3.2 通信协议与 SocketCAN](/docs/03-software/communication) 我们会深入 Layer 3，从 CAN 总线配置开始讲 OpenDoge 各个模块怎么"对话"。

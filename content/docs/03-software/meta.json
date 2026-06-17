@@ -5,6 +5,7 @@
     "index",
     "architecture",
     "communication",
-    "ros-integration"
+    "ros-integration",
+    "firmware-source"
   ]
 }

@@ -1,188 +1,670 @@
 ---
 title: 模仿学习
-description: 通过模仿专家行为，让机器人快速掌握新技能
+description: 行为克隆、DAgger、运动模仿——从示范数据中学习
 ---
 
-# 模仿学习 👥
+# 模仿学习 🎭
 
-模仿学习（Imitation Learning）通过模仿专家演示来快速学习策略，避免了强化学习中漫长的探索过程。
+## 这一章在干嘛
 
-## 方法对比
+上一章你学了强化学习——给定奖励函数，策略自己探索学。这一章进入**模仿学习**——给定示范数据（人类/动物/其他控制器），策略"照葫芦画瓢"。
 
-| 方法 | 原理 | 优点 | 缺点 |
-|------|------|------|------|
-| **行为克隆 (BC)** | 直接拟合专家动作 | 简单高效 | 累积误差 |
-| **DAgger** | 迭代收集专家数据 | 减少分布偏移 | 需要专家持续参与 |
-| **GAIL** | 对抗式模仿 | 无需显式奖励 | 训练不稳定 |
+读完这一章你应该得到：
 
-## 行为克隆 (BC)
+1. **理解行为克隆（BC）**——最基础的模仿学习
+2. **掌握 DAgger 算法**——解决 BC 的协变量偏移问题
+3. **理解运动模仿**——用 MoCap 数据训练四足机器人
+4. **了解扩散策略**——BeyondMimic 用的最新方法
 
-### 数据收集
+---
 
-```python
-def collect_expert_data(env, expert_policy, num_episodes=100):
-    """
-    收集专家演示数据
-    """
-    dataset = []
-    
-    for episode in range(num_episodes):
-        state = env.reset()
-        done = False
-        
-        while not done:
-            # 专家策略输出动作
-            action = expert_policy(state)
-            
-            # 记录 (s, a) 对
-            dataset.append({
-                'state': state.copy(),
-                'action': action.copy()
-            })
-            
-            state, _, done, _ = env.step(action)
-    
-    return dataset
+## 5.2.1 为什么需要模仿学习
+
+**RL 的局限**：
+
+- **奖励函数设计难**——需要领域专家
+- **探索效率低**——稀疏奖励学不到
+- **多模态任务**——难以指定唯一的"对错"
+
+**模仿学习的优势**：
+
+- **绕开奖励设计**——直接学示范
+- **数据驱动**——大量 MoCap 数据可用
+- **行为多样**——可以学多种步态
+- **安全性高**——示范数据是"专家行为"
+
+**OpenDoge V2.0 方向**——BeyondMimic 风格，用扩散策略做运动模仿。
+
+---
+
+## 5.2.2 行为克隆（BC）
+
+**BC**（Behavioral Cloning）是最简单的模仿学习——把它当成**监督学习**：
+
+**核心思想**：
+
+- 收集示范数据 $(s_i, a_i)$ 对
+- 训练神经网络 $\pi_\theta(a|s)$ 拟合数据
+- 部署时只跑 $\pi_\theta$
+
+**BC 训练流程**：
+
+```
+1. 收集示范数据:
+   - 专家/运动数据 (s_1, a_1), (s_2, a_2), ..., (s_N, a_N)
+   - 比如 MoCap 狗子的步态、人类/动物动作
+   
+2. 监督学习:
+   - 最小化 L = -log π_θ(a_i | s_i)
+   - 相当于最大化 log 似然
+   
+3. 部署:
+   - 实时执行 a = π_θ(s)
 ```
 
-### 训练
+**BC 的损失函数**：
+
+$$
+L^{'{'}BC{'}'}(\theta) = \mathbb{'{'}E{'}'}_{'{'}(s, a) \sim D{'}'} \left[ \left\| \pi_\theta(s) - a \right\|^2 \right]
+$$
+
+**BC 实现**：
 
 ```python
 import torch
 import torch.nn as nn
 
-class BehaviorCloningPolicy(nn.Module):
-    def __init__(self, state_dim, action_dim):
+class BCPolicy(nn.Module):
+    """行为克隆策略"""
+    
+    def __init__(self, obs_dim, action_dim, hidden_dim=128):
         super().__init__()
-        self.network = nn.Sequential(
-            nn.Linear(state_dim, 256),
-            nn.ReLU(),
-            nn.Linear(256, 256),
-            nn.ReLU(),
-            nn.Linear(256, action_dim),
-            nn.Tanh()
+        self.net = nn.Sequential(
+            nn.Linear(obs_dim, hidden_dim),
+            nn.ELU(),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.ELU(),
+            nn.Linear(hidden_dim, action_dim),
         )
     
-    def forward(self, state):
-        return self.network(state)
+    def forward(self, obs):
+        return self.net(obs)
 
-def train_bc(dataset, epochs=100):
-    policy = BehaviorCloningPolicy(state_dim=48, action_dim=12)
+def train_bc(policy, dataloader, num_epochs=100):
     optimizer = torch.optim.Adam(policy.parameters(), lr=1e-3)
-    criterion = nn.MSELoss()
     
-    for epoch in range(epochs):
-        total_loss = 0
-        
-        for batch in dataset:
-            states = torch.FloatTensor(batch['states'])
-            actions = torch.FloatTensor(batch['actions'])
-            
-            pred_actions = policy(states)
-            loss = criterion(pred_actions, actions)
+    for epoch in range(num_epochs):
+        for obs, action in dataloader:
+            pred_action = policy(obs)
+            loss = nn.MSELoss()(pred_action, action)
             
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
-            
-            total_loss += loss.item()
         
-        print(f"Epoch {epoch+1}, Loss: {total_loss/len(dataset):.4f}")
-    
-    return policy
+        if epoch % 10 == 0:
+            print(f"Epoch {epoch}, loss: {loss.item():.4f}")
 ```
 
-## DAgger 算法
+### BC 的致命问题：协变量偏移
 
-DAgger（Dataset Aggregation）通过迭代收集专家数据来解决分布偏移问题。
+**问题**：训练时看到的状态分布 $d^{'{'}\pi_E{'}'}(s)$ 和部署时实际的状态分布 $d^{'{'}\pi_\theta{'}'}(s)$ **不一样**。
 
-```python
-def dagger_training(env, expert_policy, iterations=10):
-    """
-    DAgger 训练流程
-    """
-    # 初始数据集
-    dataset = collect_expert_data(env, expert_policy)
-    policy = train_bc(dataset)
-    
-    for i in range(iterations):
-        # 使用当前策略运行
-        new_data = []
-        state = env.reset()
-        done = False
-        
-        while not done:
-            # 当前策略选择动作
-            action = policy(state)
-            
-            # 专家修正
-            expert_action = expert_policy(state)
-            new_data.append({
-                'state': state.copy(),
-                'action': expert_action.copy()  # 使用专家动作！
-            })
-            
-            state, _, done, _ = env.step(action)
-        
-        # 聚合数据
-        dataset.extend(new_data)
-        
-        # 重新训练
-        policy = train_bc(dataset)
-    
-    return policy
-```
+**为什么会这样**：
 
-## 从人类视频中学习
+- 训练时：策略只在"专家做对的状态"上见过
+- 部署时：策略会偏离专家，进入"专家没见过的状态"
+- 专家没见过的状态 → 策略随机输出 → 更偏离
+- 恶性循环
 
-### 流程
+**类比**：学开车
+- 教练演示时，学员看到的是"教练怎么做"
+- 学员开时，进入"教练没演示过的状态"（比如急转弯）
+- 学员不知道怎么做，乱打方向盘
+- 越来越偏离
 
-```
-人类演示视频
-    ↓
-姿态估计 (Pose Estimation)
-    ↓
-关键点提取
-    ↓
-逆运动学求解
-    ↓
-机器人关节轨迹
-    ↓
-策略学习
-```
-
-```python
-def human_video_to_robot_trajectory(video_path):
-    """
-    从人类行走视频提取机器人关节轨迹
-    """
-    # 1. 姿态估计
-    poses = estimate_human_pose(video_path)
-    
-    # 2. 关键点映射
-    robot_keypoints = map_to_robot_skeleton(poses)
-    
-    # 3. 逆运动学
-    joint_trajectories = []
-    for frame in robot_keypoints:
-        joint_angles = inverse_kinematics(frame)
-        joint_trajectories.append(joint_angles)
-    
-    return joint_trajectories
-```
-
-<Cards>
-  <Card title="MoCap 数据" href="#">
-    使用动作捕捉系统获取高精度专家数据
-  </Card>
-  <Card title="遥操作" href="#">
-    通过手柄或 VR 设备远程控制机器人收集数据
-  </Card>
-  <Card title="视频模仿" href="#">
-    从 YouTube 等视频平台学习人类动作
-  </Card>
-</Cards>
+**解决方案**：DAgger
 
 ---
 
-> 📚 下一步: [视觉感知](/docs/05-ai/vision-perception)
+## 5.2.3 DAgger 算法
+
+**DAgger**（Dataset Aggregation）是 2011 年提出的 BC 改进算法。
+
+**核心思想**——**让专家标注策略访问过的状态**。
+
+**DAgger 流程**：
+
+```
+初始化: D = {} (空数据集)
+
+for iteration = 1, 2, ...:
+    1. 用当前策略 π_θ 跑环境，收集状态 s_t
+    
+    2. 让专家标注在 s_t 下应该采取什么动作 a_t
+       (实际部署时可以用之前的专家策略，或人远程控制)
+    
+    3. 把 (s_t, a_t) 加到 D
+       D = D ∪ {(s_t, a_t)}
+    
+    4. 用 D 重新训练策略 π_θ
+```
+
+**关键点**：
+
+- 策略访问的状态被专家标注
+- 数据分布 $d^{'{'}\pi_\theta{'}'}(s)$ 越来越接近 $d^{'{'}\pi_E{'}'}(s)$
+- 偏移问题缓解
+
+**DAgger 局限**：
+
+- **需要专家实时**——部署场景下找不到专家
+- **迭代训练**——需要在线学习
+- **不收敛保证**——理论上有界但不保证
+
+**DAgger 变体**：
+
+- **AggreVaTe**——结合了 DAgger + LOLS
+- **HG-DAgger**——分阶段混合 BC + DAgger
+- **THOR**——用历史回放
+
+---
+
+## 5.2.4 运动模仿（Motion Imitation）
+
+**运动模仿**是四足机器人模仿学习的主流方法。
+
+**核心思想**——学一个策略跟踪参考运动。
+
+**参考运动格式**：
+
+每帧包含：
+- base 位置、姿态、速度
+- 关节位置、速度
+- 4 条腿的足端位置
+
+**典型参考运动来源**：
+
+| 来源 | 内容 | 格式 |
+|------|------|------|
+| MoCap 狗子 | 真实狗子的动作 | BVH、ASF/AMC |
+| 公开数据集 | Unitree 的狗子 demo | CSV、NPZ |
+| 物理仿真 | 用 MPC 生成的步态 | NPZ |
+| 视频提取 | 从狗子视频中提取 | 自定义格式 |
+
+### 运动模仿的奖励函数
+
+**不是简单 BC**——加奖励函数引导跟踪：
+
+```python
+class MotionImitationReward:
+    """运动模仿奖励"""
+    
+    def __init__(self):
+        # 任务奖励
+        self.tracking_joint_pos = 0.5      # 关节位置跟踪
+        self.tracking_base_pos = 0.3        # base 位置跟踪
+        self.tracking_base_ori = 0.3        # base 姿态跟踪
+        self.tracking_base_vel = 0.2        # base 速度跟踪
+        self.tracking_base_ang_vel = 0.1    # base 角速度跟踪
+        
+        # 风格奖励（可选）
+        self.feet_contact_match = 0.5       # 接触状态匹配
+        self.action_smoothness = 0.01       # 动作平滑
+        
+        # 惩罚
+        self.lin_vel_z = -2.0
+        self.ang_vel_xy = -0.05
+        self.torques = -0.00001
+        self.termination = -200.0
+    
+    def reward_tracking_joint_pos(self):
+        """关节位置跟踪"""
+        # 距离参考关节位置的差异
+        joint_error = self.dof_pos - self.ref_dof_pos
+        return torch.exp(-torch.sum(torch.square(joint_error), dim=1) / 0.25)
+    
+    def reward_tracking_base_pos(self):
+        """base 位置跟踪"""
+        pos_error = self.base_pos - self.ref_base_pos
+        return torch.exp(-torch.sum(torch.square(pos_error), dim=1) / 0.25)
+    
+    def reward_feet_contact_match(self):
+        """接触状态匹配（4 维）"""
+        # 1 表示接触，0 表示摆动
+        ref_contacts = self.ref_contacts
+        current_contacts = (self.contact_forces > 1.0).float()
+        contact_match = (ref_contacts == current_contacts).float()
+        return torch.mean(contact_match, dim=1)
+```
+
+### 运动模仿的观测空间
+
+```python
+class MotionImitationObs:
+    """运动模仿观测空间"""
+    
+    def __init__(self):
+        # === 自身状态 ===
+        # 关节位置（12）
+        self.dof_pos = ...
+        # 关节速度（12）
+        self.dof_vel = ...
+        # base 角速度（3）
+        self.base_ang_vel = ...
+        # base 投影重力（3）
+        self.projected_gravity = ...
+        # 命令（3）：vx, vy, wz
+        self.commands = ...
+        
+        # === 参考运动 ===
+        # 接下来 0.1s 的参考关节位置（12 帧 × 12 维）
+        self.ref_dof_pos_horizon = ...
+        # 参考 base 位置（3 维）
+        self.ref_base_pos = ...
+        # 参考 base 姿态（3 维欧拉角）
+        self.ref_base_ori = ...
+        # 参考接触状态（4 维）
+        self.ref_contacts = ...
+        
+        # === 速度命令（可选）===
+        # 在参考运动基础上叠加速度命令
+        self.speed_command = ...
+    
+    def compute_observation(self):
+        """构造 50 维观测向量"""
+        obs = torch.cat([
+            self.dof_pos * self.obs_scales.dof_pos,           # 12
+            self.dof_vel * self.obs_scales.dof_vel,           # 12
+            self.base_ang_vel * self.obs_scales.base_ang_vel, # 3
+            self.projected_gravity,                            # 3
+            self.commands * self.obs_scales.commands,          # 3
+            self.ref_dof_pos_horizon.flatten(),                # 12
+            self.ref_base_pos,                                  # 3
+            self.ref_base_ori,                                  # 3
+            self.ref_contacts,                                  # 4
+        ], dim=-1)
+        # 总维度: 12 + 12 + 3 + 3 + 3 + 12 + 3 + 3 + 4 = 53
+        return obs
+```
+
+---
+
+## 5.2.5 BeyondMimic：扩散策略
+
+**BeyondMimic**（2024 年）是 NVIDIA 的最新运动模仿工作。
+
+**核心创新**——用**扩散模型**做策略：
+
+- **优势 1**：能表示**多模态分布**（同一状态可能多个"对"动作）
+- **优势 2**：**稳定训练**（不像对抗方法）
+- **优势 3**：**长程一致**（diffusion 的逐步去噪）
+
+### 扩散策略原理
+
+**训练时**：
+
+```
+1. 加噪: a_0 (专家动作) → a_1 → a_2 → ... → a_T (纯噪声)
+   每步 a_t = sqrt(α_t) a_0 + sqrt(1 - α_t) ε, ε ~ N(0, I)
+
+2. 训练去噪网络: ε_θ(a_t, t, s) 预测噪声
+   损失: L = ||ε - ε_θ(a_t, t, s)||^2
+```
+
+**推理时**：
+
+```
+1. 初始化: a_T ~ N(0, I)
+2. 迭代去噪: a_{t-1} = denoise_step(a_t, t, s)
+3. 重复: a_T → a_{T-1} → ... → a_0
+4. 部署: a_0 = 策略输出
+```
+
+**扩散策略网络结构**：
+
+```python
+class DiffusionPolicy(nn.Module):
+    """扩散策略网络"""
+    
+    def __init__(self, obs_dim, action_dim, hidden_dim=256, 
+                 n_diffusion_steps=10):
+        super().__init__()
+        self.n_diffusion_steps = n_diffusion_steps
+        self.action_dim = action_dim
+        
+        # 时间嵌入
+        self.time_embed = nn.Sequential(
+            nn.Linear(1, 64),
+            nn.ELU(),
+            nn.Linear(64, 64),
+        )
+        
+        # 条件 MLP（obs + time → 特征）
+        self.cond_mlp = nn.Sequential(
+            nn.Linear(obs_dim + 64, hidden_dim),
+            nn.ELU(),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.ELU(),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
+        
+        # 去噪 MLP
+        self.denoise_mlp = nn.Sequential(
+            nn.Linear(action_dim + hidden_dim, hidden_dim),
+            nn.ELU(),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.ELU(),
+            nn.Linear(hidden_dim, action_dim),
+        )
+    
+    def forward(self, noisy_action, t, obs):
+        """
+        预测噪声
+        
+        参数:
+            noisy_action: (batch, action_dim)
+            t: (batch, 1) 时间步
+            obs: (batch, obs_dim) 观测
+        """
+        t_emb = self.time_embed(t)
+        cond = self.cond_mlp(torch.cat([obs, t_emb], dim=-1))
+        noise_pred = self.denoise_mlp(
+            torch.cat([noisy_action, cond], dim=-1)
+        )
+        return noise_pred
+    
+    def sample(self, obs, n_samples=1):
+        """去噪生成动作"""
+        batch_size = obs.shape[0]
+        device = obs.device
+        
+        # 初始化纯噪声
+        a = torch.randn(batch_size, self.action_dim, device=device)
+        
+        # 迭代去噪
+        for t in reversed(range(self.n_diffusion_steps)):
+            t_batch = torch.full((batch_size, 1), t / self.n_diffusion_steps, 
+                                device=device)
+            noise_pred = self.forward(a, t_batch, obs)
+            
+            # DDPM 采样步骤
+            alpha_t = self.alphas[t]
+            alpha_cumprod_t = self.alphas_cumprod[t]
+            alpha_cumprod_prev = self.alphas_cumprod[t-1] if t > 0 else torch.tensor(1.0)
+            
+            beta_t = 1 - alpha_t
+            posterior_variance = beta_t * (1 - alpha_cumprod_prev) / (1 - alpha_cumprod_t)
+            
+            # 均值
+            mean = (a - beta_t / torch.sqrt(1 - alpha_cumprod_t) * noise_pred) / torch.sqrt(alpha_t)
+            
+            # 方差
+            if t > 0:
+                noise = torch.randn_like(a)
+                a = mean + torch.sqrt(posterior_variance) * noise
+            else:
+                a = mean
+        
+        return a
+```
+
+**扩散策略部署**：
+
+```python
+# 推理时需要多步去噪
+# 这就要求 policy 频率不能太高
+# 典型: 50 Hz control, 10-20 denoising steps
+
+# 推理一次的时间:
+# 4090 GPU: ~2ms (10 steps)
+# 4080 GPU: ~4ms (10 steps)
+```
+
+---
+
+## 5.2.6 模仿学习的实际挑战
+
+### 挑战 1：示范数据不足
+
+**问题**：MoCap 数据少，特别是四足狗的。
+
+**解法**：
+- **数据增强**——加随机化（位置、姿态、速度扰动）
+- **多源融合**——混合多种运动数据
+- **仿真生成**——用物理仿真生成大量参考运动
+
+### 挑战 2：状态-动作不对齐
+
+**问题**：示范是"世界坐标系"，但策略需要输出"机体坐标系"动作。
+
+**解法**：
+- 转换到 base 坐标系
+- 用 transform 后的 (s, a) 训练
+- 部署时同样在 base 坐标系
+
+### 挑战 3：物理不可行
+
+**问题**：示范动作超出机器人关节限位。
+
+**解法**：
+- 筛选示范数据
+- 重新规划参考运动
+- 加关节限位约束
+
+### 挑战 4：长期漂移
+
+**问题**：BC 累计误差，部署时越来越偏离。
+
+**解法**：
+- 加大历史观测窗口
+- 加 LSTM
+- 用 DAgger 增量训练
+
+---
+
+## 5.2.7 OpenDoge V2.0 规划：BeyondMimic 集成
+
+**V1.0 → V2.0 路线图**：
+
+```
+V1.0: HIMLoco + PPO + LSTM
+       基础 RL 训练，无需示范数据
+       ↓
+V1.5: HIMLoco + BC 预训练
+       用 MoCap 数据做 BC 预训练，再 RL 微调
+       ↓
+V2.0: BeyondMimic 风格 + 扩散策略
+       完全运动模仿，绕过奖励函数设计
+       ↓
+V2.5: 多模态融合
+       融合 RL + 模仿学习 + 视觉
+```
+
+**学员建议**：
+
+- **入门**——先学 V1.0 跑通 RL
+- **进阶**——看 BeyondMimic 论文
+- **研究**——尝试集成到 V1.0
+
+---
+
+## 5.2.8 模仿学习 vs 强化学习
+
+| 维度 | 模仿学习 | 强化学习 |
+|------|---------|---------|
+| 数据要求 | 大量示范 | 0（自己探索）|
+| 奖励函数 | 不需要 | 必须设计 |
+| 性能上限 | 受限于示范 | 理论上无限 |
+| 泛化能力 | 中（受示范分布限制）| 强（环境交互）|
+| 实现难度 | 中 | 高 |
+| 训练时间 | 短（监督学习）| 长（探索）|
+
+**OpenDoge 推荐**：
+
+- **入门**——RL（HIMLoco）
+- **进阶**——RL + BC 预训练
+- **研究**——运动模仿（BeyondMimic）
+
+---
+
+## 5.2.9 完整示例：运动模仿训练循环
+
+```python
+# 简化版 BeyondMimic 训练循环
+def train_motion_imitation(
+    policy, 
+    motion_dataset,  # MoCap 数据
+    env,             # Isaac Gym 环境
+    num_iterations=10000,
+):
+    """运动模仿训练"""
+    optimizer = torch.optim.Adam(policy.parameters(), lr=1e-4)
+    
+    for iteration in range(num_iterations):
+        # 1. 重置环境
+        obs = env.reset()
+        # 重置参考运动
+        env.ref_motion = motion_dataset.sample_random_motion()
+        
+        # 2. 收集轨迹
+        rollout = {
+            'obs': [], 'actions': [], 'rewards': [],
+            'dones': [], 'ref_motions': []
+        }
+        
+        for t in range(env.max_episode_length):
+            # 策略推理
+            action = policy(obs)
+            
+            # 环境 step
+            obs_next, reward, done, info = env.step(action)
+            
+            rollout['obs'].append(obs)
+            rollout['actions'].append(action)
+            rollout['rewards'].append(reward)
+            rollout['dones'].append(done)
+            
+            obs = obs_next
+            if done:
+                break
+        
+        # 3. 计算奖励
+        total_reward = sum(rollout['rewards'])
+        
+        # 4. PPO 更新（用奖励作为 advantage）
+        advantages = compute_gae(rollout['rewards'], rollout['dones'])
+        for epoch in range(4):
+            loss = ppo_loss(policy, rollout, advantages)
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+        
+        # 5. 记录
+        if iteration % 100 == 0:
+            print(f"Iter {iteration}, reward: {total_reward.mean().item():.2f}")
+            policy.save(f"checkpoints/policy_{iteration}.pt")
+```
+
+---
+
+## 5.2.10 常见问题排查
+
+### Q1：BC 训练 loss 不下降
+
+**原因**：示范数据归一化问题、动作范围不对
+
+**排查**：
+
+```python
+# 检查数据范围
+print("Action range:", actions.min(), actions.max())
+print("Action std:", actions.std())
+
+# 归一化
+action_mean = actions.mean(dim=0)
+action_std = actions.std(dim=0)
+actions_normalized = (actions - action_mean) / (action_std + 1e-6)
+```
+
+### Q2：DAgger 训练后性能反而下降
+
+**原因**：专家标注质量差、混合比例不对
+
+**排查**：
+
+- 减少 DAgger 比例
+- 加大 BC 数据的混合权重
+- 检查专家标注的正确性
+
+### Q3：运动模仿的策略在仿真里走得怪
+
+**原因**：参考运动和物理不一致
+
+**排查**：
+
+- 减小参考运动的速度
+- 加跟踪权重
+- 检查物理参数匹配
+
+### Q4：扩散策略推理太慢
+
+**原因**：去噪步骤多、模型太大
+
+**解法**：
+
+- 减小扩散步骤（10 → 5）
+- 用 DPM-Solver 加速
+- 减小模型规模
+
+### Q5：MoCap 数据读取失败
+
+**原因**：文件格式不对、单位错误
+
+**排查**：
+
+```python
+# 检查数据
+import numpy as np
+data = np.load("motion.npz")
+for k in data.keys():
+    print(f"{k}: shape={data[k].shape}, range=[{data[k].min()}, {data[k].max()}]")
+```
+
+---
+
+## 5.2.11 资源推荐
+
+**OpenDoge V2.0 学员推荐阅读**：
+
+| 资源 | 内容 | 优先级 |
+|------|------|--------|
+| BeyondMimic 论文 | 扩散运动模仿 | ⭐⭐⭐ |
+| DeepMimic 论文 | 早期运动模仿 | ⭐⭐ |
+| DAgger 论文 | DAgger 算法 | ⭐⭐ |
+| AMP (Adversarial Motion Priors) | 对抗式模仿 | ⭐ |
+| MoCap 数据集（KIT、CMU）| 动作数据 | ⭐⭐⭐ |
+
+**GitHub 仓库**：
+- `NVIDIA/BeyondMimic`
+- `google-deepmimic/deepmimic`
+- `OpenRobotMovement/awesome-locomotion`
+
+---
+
+## 本章小结
+
+这一章我们深入了模仿学习：
+
+1. **BC**——监督学习，协变量偏移问题
+2. **DAgger**——增量学习缓解偏移
+3. **运动模仿**——MoCap + 跟踪奖励
+4. **BeyondMimic**——扩散策略，最新进展
+5. **实际挑战**——数据不足、对齐、不可行、漂移
+6. **OpenDoge V2.0 路线图**——RL → RL+BC → 运动模仿
+7. **BC vs RL 对比**——各有优劣
+8. **完整训练循环**——可运行代码
+9. **5 个常见问题**——loss 不降、性能差、推理慢、数据读取
+10. **资源推荐**——论文、数据集、仓库
+
+下一章 [5.3 视觉感知](/docs/05-ai/vision-perception) 我们会讲视觉感知——给狗子装上"眼睛"，让它看见世界。

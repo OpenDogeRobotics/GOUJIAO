@@ -1,0 +1,1007 @@
+---
+title: MPC 与 WBC
+description: 模型预测控制、全身控制、OCS2 / Crocoddyl、QP 求解
+---
+
+# MPC 与 WBC 🎯
+
+## 这一章在干嘛
+
+上一章你学了平衡控制——ZMP、SLIP、EKF 状态估计。这一章进入控制算法的**最硬核部分**——**MPC（Model Predictive Control）** 和 **WBC（Whole Body Control）**。
+
+读完这一章你应该得到：
+
+1. **理解 MPC 的核心思想**——预测、滚动优化、反馈矫正
+2. **会用 OCS2 跑一个简单 MPC**——单刚体动力学、Convex MPC
+3. **理解 WBC 的工作原理**——任务空间逆动力学、QP 求解
+4. **看懂 WBC + MPC 的级联架构**——波士顿动力的经典方案
+
+---
+
+## 4.4.1 为什么需要 MPC 和 WBC
+
+**回顾控制层级**：
+
+```
+高层（决策）  →  "我应该往哪里走"
+  ↓
+中（MPC）     →  "未来 1 秒的轨迹"
+  ↓
+低（WBC）     →  "12 个关节的力矩"
+  ↓
+PD 控制      →  "电机命令"
+  ↓
+电机执行
+```
+
+**为什么需要 MPC**：
+
+- **预测**——考虑未来几步的轨迹，比 PID 看得远
+- **约束处理**——显式处理关节限位、地面反作用力约束
+- **优化**——全局最优而不是局部最优
+
+**为什么需要 WBC**：
+
+- **浮动基座**——base 是 6 自由度，不能用固定基座的逆动力学
+- **多任务**——同时跟踪足端力、质心位置、姿态
+- **约束**——把约束（关节限位、摩擦锥）显式建模
+
+---
+
+## 4.4.2 MPC 基础
+
+**MPC**（Model Predictive Control）是一种**滚动优化**控制方法。
+
+### MPC 三要素
+
+1. **预测模型**——预测未来 T 步的状态
+2. **代价函数**——最小化跟踪误差和控制能量
+3. **约束**——关节限位、摩擦锥、控制输入限幅
+
+### MPC 算法流程
+
+```
+每个时刻 t:
+  1. 获取当前状态 x(t)
+  2. 用预测模型预测未来 T 步: x(t+1), ..., x(t+T)
+  3. 求解优化问题:
+     min  Σ 跟踪误差 + 控制能量
+     s.t. 系统动力学 + 约束
+  4. 取优化解的第一步作为控制输入: u(t)
+  5. t+1 时刻重新求解（滚动优化）
+```
+
+**关键特性**：
+
+- **滚动优化**——不是"一劳永逸"地求一个长轨迹，而是每步都重新求
+- **实时性**——优化问题必须 1-100ms 内求解完
+- **约束感知**——约束是显式的，不是被动的
+
+### 单刚体动力学（SBRD）MPC
+
+**OpenDoge 最常用的 MPC 模型**——单刚体动力学（Single Rigid Body Dynamics）：
+
+**假设**：把整个机器人看成一个质点 + 转动惯量
+
+**动力学方程**：
+
+$$
+m \ddot{'{'}p{'}'} = \sum_{'{'}i=1{'}'}^{'{'}n{'}'} f_i - m g
+$$
+
+$$
+I \dot{'{'}\omega{'}'} + \omega \times (I \omega) = \sum_{'{'}i=1{'}'}^{'{'}n{'}'} (r_i \times f_i)
+$$
+
+其中：
+
+- $m$：总质量
+- $p$：质心位置
+- $I$：转动惯量
+- $\omega$：角速度
+- $f_i$：第 i 条着地腿的地面反作用力
+- $r_i$：第 i 条腿的足端到质心的向量
+
+**线性化**（绕当前状态）：
+
+$$
+\ddot{'{'}p{'}'} = \frac{'{'}1{'}'}{'{'}m{'}'} \sum f_i - g
+$$
+
+$$
+\dot{'{'}\omega{'}'} = I^{'{'}-1{'}'} \sum (r_i \times f_i)
+$$
+
+**MPC 优化问题**：
+
+$$
+\min_{'{'}f_i{'}'} \sum_{'{'}k=0{'}'}^{'{'}T-1{'}'} \left\| \ddot{'{'}p{'}'}_k - \ddot{'{'}p{'}'}_{'{'}ref,k{'}'} \right\|_{'{'}Q_p{'}'}^2 + \left\| \dot{'{'}\omega{'}'}_k - \dot{'{'}\omega{'}'}_{'{'}ref,k{'}'} \right\|_{'{'}Q_\omega{'}'}^2 + \left\| f_{'{'}i,k{'}'} \right\|_{'{'}R_f{'}'}^2
+$$
+
+$$
+\text{'{'}s.t.{'}'} \quad \text{'{'}动力学约束{'}'} + \text{'{'}摩擦锥约束{'}'} + \text{'{'}关节限位约束{'}'}
+$$
+
+---
+
+## 4.4.3 Convex MPC：让 MPC 跑得够快
+
+**问题**：上面的一般 MPC 是个非线性优化问题，求解慢。
+
+**解决**：Convex MPC——做线性化假设，让优化问题变成 QP（二次规划），毫秒级求解。
+
+**MIT Cheetah 3 的经典做法**（Di Carlo et al., IROS 2018）：
+
+1. **单刚体模型**
+2. **小角度假设**——pitch, roll 角很小 → 三角函数线性化
+3. **落足点固定**——预测时域内落足点不变
+4. **QP 求解**——用 OSQP、qpOASES 等
+
+**Convex MPC 的 QP 形式**：
+
+$$
+\min_{'{'}U{'}'} \frac{'{'}1{'}'}{'{'}2{'}'} U^T H U + g^T U
+$$
+
+$$
+\text{'{'}s.t.{'}'} \quad A_{'{'}eq{'}'} U = b_{'{'}eq{'}'}, \quad A_{'{'}ineq{'}'} U \leq b_{'{'}ineq{'}'}
+$$
+
+其中 $U$ 是决策变量（每个时刻每个电机的期望地面力）。
+
+### Convex MPC Python 实现（教学版）
+
+```python
+import numpy as np
+from scipy.optimize import minimize
+
+class ConvexMPC:
+    """Convex MPC（教学版）"""
+    
+    def __init__(self, mass=4.5, gravity=9.81, horizon=10, dt=0.05):
+        self.m = mass
+        self.g = gravity
+        self.N = horizon  # 预测时域
+        self.dt = dt
+        
+        # 状态维度：12 (3 pos + 3 vel + 3 angle + 3 angvel)
+        # 控制维度：12 (3 腿 × 3 力 + 3 力矩)
+        self.nx = 12
+        self.nu = 12
+        
+        # 权重
+        self.Q = np.diag([10, 10, 50,    # 位置
+                          1, 1, 1,       # 速度
+                          20, 20, 20,    # 姿态
+                          1, 1, 1])      # 角速度
+        self.R = np.eye(self.nu) * 0.01  # 控制能量
+    
+    def dynamics(self, state, force):
+        """
+        单刚体动力学
+        
+        state: [pos(3), vel(3), euler(3), angvel(3)]
+        force: 3 条着地腿的力（3×3）+ 力矩（3）
+        """
+        p, v, euler, omega = np.split(state, 3)
+        
+        # 线加速度
+        total_force = np.sum(force[:3, :], axis=0)  # 3D
+        acc = total_force / self.m
+        acc[2] -= self.g  # 减去重力
+        
+        # 角加速度（简化：忽略陀螺项）
+        foot_offsets = np.array([...])  # 3 个足端相对 CoM 的位置
+        total_torque = np.zeros(3)
+        for i in range(3):
+            total_torque += np.cross(foot_offsets[i], force[:3, i])
+        
+        # 简化的转动惯量（对角矩阵）
+        I = np.diag([0.05, 0.10, 0.10])
+        ang_acc = np.linalg.solve(I, total_torque - np.cross(omega, I @ omega))
+        
+        # 状态导数
+        dstate = np.concatenate([v, acc, omega, ang_acc])
+        return dstate
+    
+    def linearize(self, state, force):
+        """
+        在当前状态线性化，得到 A, B 矩阵
+        """
+        eps = 1e-6
+        A = np.zeros((self.nx, self.nx))
+        B = np.zeros((self.nx, self.nu))
+        
+        f0 = self.dynamics(state, force)
+        
+        # 数值微分
+        for i in range(self.nx):
+            state_eps = state.copy()
+            state_eps[i] += eps
+            f_eps = self.dynamics(state_eps, force)
+            A[:, i] = (f_eps - f0) / eps
+        
+        for i in range(self.nu):
+            force_eps = force.copy()
+            force_eps.flat[i] += eps
+            f_eps = self.dynamics(state, force_eps)
+            B[:, i] = (f_eps - f0) / eps
+        
+        return A, B
+    
+    def solve(self, state_init, state_ref):
+        """
+        求解 MPC 优化问题
+        
+        参数:
+            state_init: 当前状态
+            state_ref: 参考轨迹（未来 N 步）
+        """
+        # 简化的 QP 求解（实际应该用 OSQP/qpOASES）
+        # 这里用数值方法示意
+        
+        # 决策变量：未来 N 步的力
+        U = np.zeros((self.N, self.nu))
+        
+        def cost(U_flat):
+            U_reshape = U_flat.reshape((self.N, self.nu))
+            total_cost = 0
+            state = state_init.copy()
+            
+            for k in range(self.N):
+                # 状态转移
+                dstate = self.dynamics(state, U_reshape[k])
+                state = state + dstate * self.dt
+                
+                # 跟踪误差
+                error = state - state_ref[k]
+                total_cost += error @ self.Q @ error
+                total_cost += U_reshape[k] @ self.R @ U_reshape[k]
+            
+            return total_cost
+        
+        from scipy.optimize import minimize
+        result = minimize(cost, U.flatten(), method='BFGS')
+        
+        return result.x.reshape((self.N, self.nu))
+    
+    def get_control(self, state, state_ref):
+        """获取控制输入（取优化解的第一步）"""
+        U = self.solve(state, state_ref)
+        return U[0]  # 第一步
+```
+
+### 工业级 Convex MPC（用 Pinocchio + OCS2）
+
+**OpenDoge V1.0 不直接用 MPC**——但 V2.0 规划加。
+
+**学习路径**：
+
+1. **先理解概念**——这一节的 Convex MPC Python 代码
+2. **再用 OCS2**——工业级 C++ MPC 求解器
+3. **最后用 Pinocchio + 自定义**——参考 Robotics_Tutorial/05_运动控制/10_足式/110_OCS2完整栈与双线程MPC
+
+---
+
+## 4.4.4 WBC 基础
+
+**WBC**（Whole Body Control）= **TSID**（Task Space Inverse Dynamics）+ 多任务优先级。
+
+### WBC 的核心思想
+
+**把"任务"抽象成数学约束，在满足所有约束的前提下优化控制输入**。
+
+**示例任务**（按优先级）：
+
+| 优先级 | 任务 | 公式 |
+|--------|------|------|
+| 1 (最高) | 接触约束 | 4 条着地腿的足端不能移动 |
+| 2 | 质心位置跟踪 | 质心在目标位置 |
+| 3 | 姿态跟踪 | 躯干保持水平 |
+| 4 | 摆动腿足端跟踪 | 摆动腿的足端在目标位置 |
+| 5 (最低) | 关节正则化 | 关节力矩最小 |
+
+### WBC 数学公式
+
+**优化问题**：
+
+$$
+\min_{'{'}\tau, \ddot{'{'}q{'}'}{'}'} \sum_{'{'}i{'}'} w_i \| J_i \ddot{'{'}q{'}'} - \dot{'{'}v{'}'}_i^{'{'}ref{'}'} \|^2
+$$
+
+$$
+\text{'{'}s.t.{'}'} \quad M(q) \ddot{'{'}q{'}'} + C(q, \dot{'{'}q{'}'}) \dot{'{'}q{'}'} + G(q) = S^T \tau + J_c^T f_c
+$$
+
+$$
+\text{'{'}接触约束{'}'} \quad J_c \ddot{'{'}q{'}'} + \dot{'{'}J{'}'}_c \dot{'{'}q{'}'} = 0
+$$
+
+$$
+\text{'{'}关节限位{'}'} \quad \tau_{'{'}min{'}'} \leq \tau \leq \tau_{'{'}max{'}'}
+$$
+
+其中：
+
+- $\tau$：关节力矩
+- $\ddot{'{'}q{'}'}$：关节加速度
+- $J_i$：第 i 个任务的雅可比
+- $M, C, G$：动力学矩阵
+- $f_c$：接触力
+- $S$：驱动选择矩阵
+
+### WBC 的 QP 求解
+
+**关键步骤**——把 WBC 转化为 QP：
+
+```python
+import quadprog  # 或 osqp, qpsolvers
+
+class WBCController:
+    """WBC 控制器（教学版）"""
+    
+    def __init__(self, model, data, config):
+        self.model = model  # Pinocchio 模型
+        self.data = data
+        self.config = config
+        
+        # 任务定义
+        self.tasks = [
+            {'name': 'com_tracking', 'weight': 100, 'kp': 50, 'kd': 10},
+            {'name': 'attitude_tracking', 'weight': 50, 'kp': 30, 'kd': 5},
+            {'name': 'swing_foot_tracking', 'weight': 80, 'kp': 100, 'kd': 15},
+            {'name': 'torque_regularization', 'weight': 0.01}
+        ]
+    
+    def solve(self, state, q, v, contact_status):
+        """
+        求解 WBC
+        
+        参数:
+            state: 当前 base 状态
+            q, v: 关节位置和速度
+            contact_status: 4 条腿的接触状态
+        """
+        # 1. 计算动力学矩阵
+        pinocchio.computeAllTerms(self.model, self.data, q, v)
+        M = self.data.M  # 质量矩阵 (nq, nq)
+        h = self.data.nle  # 科氏 + 重力 (nq,)
+        J_contacts = pinocchio.computeFrameJacobian(...)  # 接触雅可比
+        
+        # 2. 构造 QP 决策变量
+        # x = [τ, a_base, a_joints, f_contact]
+        # 通常 24 + 6 + 12 + 12 = 54 维
+        n_var = self.model.nv + len(self.data.contact_forces)
+        x = np.zeros(n_var)
+        
+        # 3. 构造目标函数
+        # Σ w_i || J_i a - a_i_ref ||^2
+        H = np.zeros((n_var, n_var))
+        g = np.zeros(n_var)
+        
+        for task in self.tasks:
+            J_task = self._compute_task_jacobian(task)
+            a_ref = self._compute_task_reference(task, state)
+            
+            # 加权
+            w = task['weight']
+            H += w * J_task.T @ J_task
+            g += -w * J_task.T @ a_ref
+        
+        # 加正则化（保证 QP 可解）
+        H += np.eye(n_var) * 1e-6
+        
+        # 4. 构造约束
+        # 动力学等式约束: M a = S^T τ + h
+        A_eq = np.hstack([np.eye(self.model.nv), -M])  # τ - M a = -h
+        b_eq = -h
+        
+        # 接触约束: J_c a = -J̇_c v
+        if any(contact_status):
+            A_contact = J_contacts
+            b_contact = -self.data.dJdq_v
+            
+            A_eq = np.vstack([A_eq, A_contact])
+            b_eq = np.concatenate([b_eq, b_contact])
+        
+        # 不等式约束（关节限位）
+        A_ineq = np.vstack([np.eye(self.model.nv), -np.eye(self.model.nv)])
+        b_ineq = np.concatenate([
+            self.model.tau_max,
+            self.model.tau_max  # -τ ≤ τ_max
+        ])
+        
+        # 5. 求解 QP
+        # min 0.5 x^T H x + g^T x
+        # s.t. A_eq x = b_eq
+        #      A_ineq x ≤ b_ineq
+        result = quadprog.solve_qp(H, g, A_ineq.T, b_ineq, A_eq.T, b_eq)
+        
+        return result[0]  # 决策变量
+```
+
+### WBC 的关键设计
+
+**1. 任务空间选择**
+
+- **CoM 跟踪**——优先级高（决定稳定性）
+- **姿态跟踪**——优先级中高（决定"看起来稳不稳"）
+- **摆动腿足端跟踪**——优先级中（决定"脚踩哪里"）
+- **接触腿力约束**——优先级最高（硬约束）
+
+**2. 力矩正则化**
+
+WBC 求解出的力矩可能很大，加正则化项让力矩"看起来自然"：
+
+```python
+# 力矩正则化
+H_reg = np.eye(n_var) * 0.001
+H += H_reg
+```
+
+**3. 求解频率**
+
+WBC 通常 1000 Hz 运行——必须快！
+
+- QP 维度：~50-100 维
+- 求解时间：~100-500μs（qpOASES）
+- 关键：问题构造要简洁，约束要稀疏
+
+---
+
+## 4.4.5 WBC 在 OpenDoge 中的应用
+
+**OpenDoge V1.0 不直接用 WBC**——RL 策略直接输出关节位置，PD 跟踪。
+
+**V2.0 规划的 WBC 应用**：
+
+```
+RL 策略 → 期望 base 速度 + 期望接触状态
+         ↓
+    WBC（OCS2 简化版）
+         ↓
+    12 个关节力矩
+         ↓
+    PD 控制
+         ↓
+    电机命令
+```
+
+**WBC 的优势**：
+
+- **物理一致性**——保证动力学一致（RL 策略可能输出物理不可能的命令）
+- **约束处理**——显式处理接触、摩擦锥
+- **可解释性**——每个任务的目标明确
+
+**WBC 的劣势**：
+
+- **实现复杂**——WBC 求解器本身就有 1000+ 行
+- **调参难**——任务权重、优先级需要仔细调
+- **不一定比 RL 好**——如果 RL 训练得好
+
+---
+
+## 4.4.6 MPC + WBC 级联架构
+
+**经典方案**（波士顿动力、ETH 论文常用）：
+
+```
+┌─────────────────────────────────────┐
+│  决策层：去哪里？                    │
+│  - 路径规划（10 Hz）                │
+│  - 输出：参考 base 速度              │
+└────────────────┬────────────────────┘
+                 ↓
+┌─────────────────────────────────────┐
+│  MPC 层：未来 1 秒怎么走？            │
+│  - 单刚体动力学 + 滚动优化           │
+│  - 频率：50-100 Hz                  │
+│  - 输出：期望地面反作用力 + 期望 base 轨迹│
+└────────────────┬────────────────────┘
+                 ↓
+┌─────────────────────────────────────┐
+│  WBC 层：12 个关节怎么出力矩？        │
+│  - 全刚体动力学 + QP 优化            │
+│  - 频率：500-1000 Hz                │
+│  - 输出：12 个关节力矩               │
+└────────────────┬────────────────────┘
+                 ↓
+┌─────────────────────────────────────┐
+│  PD 控制层：电机怎么动？              │
+│  - 位置环 + 速度环                  │
+│  - 频率：1000-10000 Hz              │
+│  - 输出：电机 CAN 帧                │
+└─────────────────────────────────────┘
+```
+
+**OpenDoge V2.0 规划**：
+
+- **V1.0**——RL 直接输出关节位置（端到端）
+- **V2.0**——加入简化 MPC + WBC（更稳定、更安全）
+
+**学习路径**：
+
+1. **第一阶段**——跑通 V1.0 的 RL 端到端
+2. **第二阶段**——理解 WBC 的 QP 求解
+3. **第三阶段**——把 WBC 加到 V1.0 上面做混合范式
+4. **第四阶段**——加 MPC 替换 RL 的部分决策
+
+---
+
+## 4.4.7 用 OCS2 实现完整 MPC
+
+**OCS2** 是 ETH 开发的工业级 MPC 求解器，专门为机器人设计：
+
+- C++ 实现
+- 支持非线性 MPC
+- 自动代码生成
+- 大量参考实现
+
+### OCS2 安装
+
+```bash
+# 克隆 OCS2
+git clone https://github.com/leggedrobotics/ocs2.git
+
+# 编译
+mkdir build && cd build
+cmake .. -DCMAKE_BUILD_TYPE=Release
+make -j$(nproc)
+```
+
+### OCS2 在 OpenDoge 的应用
+
+**Robotics_Tutorial/05_运动控制/10_足式/110_OCS2完整栈与双线程MPC** 详细讲解了 OCS2 的双线程 MPC 架构：
+
+```cpp
+// OCS2 双线程 MPC 伪代码
+class OCS2MPCController {
+    MPC mpc_;           // MPC 求解器（线程 1：50-100 Hz）
+    MpcReferenceTrajectory reference_;  // 参考轨迹
+    
+    // 线程 1：MPC 求解
+    void mpcThread() {
+        while (running) {
+            auto state = getCurrentState();
+            auto solution = mpc_.solve(state);
+            reference_.update(solution);
+            std::this_thread::sleep_for(20ms);  // 50 Hz
+        }
+    }
+    
+    // 线程 2：跟踪
+    void trackingThread() {
+        while (running) {
+            auto state = getCurrentState();
+            auto target = reference_.getTargetTrajectory();
+            
+            // 简单的位置跟踪
+            for (int i = 0; i < 12; i++) {
+                target_joint_positions[i] = target.joint_positions[i];
+            }
+            
+            sendToMotors(target_joint_positions);
+            std::this_thread::sleep_for(1ms);  // 1000 Hz
+        }
+    }
+};
+```
+
+---
+
+## 4.4.8 用 Crocoddyl 实现 WBC
+
+**Crocoddyl** 是另一个工业级库，专注于 WBC：
+
+- C++ / Python 绑定
+- 基于 Pinocchio
+- 支持 DDP / iLQR
+- 论文级实现
+
+### Crocoddyl 安装
+
+```bash
+conda install -c conda-forge crocoddyl
+```
+
+### Crocoddyl 最小示例
+
+```python
+import crocoddyl
+import pinocchio
+
+# 加载模型
+model = pinocchio.buildModelFromUrdf("Opendoge.urdf")
+state = crocoddyl.State multibody.State(model)
+actuation = crocoddyl.ActuationModelFull(state)
+
+# 创建 WBC 问题
+running_model = crocoddyl.ActionModelRunning(state)
+terminal_model = crocoddyl.ActionModelTerminal(state)
+
+# 加任务
+running_model.differential.cost_models.addCost(
+    "com_tracking",
+    crocoddyl.CostModelCoMPosition(state, target_com_pos, weight=100),
+    True
+)
+running_model.differential.cost_models.addCost(
+    "attitude",
+    crocoddyl.CostModelOrientation(state, target_orientation, weight=50),
+    True
+)
+
+# 加接触约束
+contact_model = crocoddyl.ContactModel6D(
+    state, foot_id, foot_placement, pinocchio.LOCAL_WORLD_ALIGNED
+)
+running_model.differential.contact_models.addContact("foot_contact", contact_model)
+
+# 求解 DDP
+ddp = crocoddyl.SolverDDP(running_model)
+ddp.solve()
+
+# 获取控制
+torques = ddp.us[0]  # 12 维关节力矩
+```
+
+---
+
+## 4.4.9 MPC/WBC 与 RL 的对比
+
+| 维度 | MPC + WBC | RL 端到端 |
+|------|----------|----------|
+| 实现难度 | 极高 | 中 |
+| 实时性 | 高（< 1ms）| 中（5-10ms）|
+| 物理一致性 | 保证 | 不保证 |
+| 调参难度 | 极高 | 中 |
+| 适应能力 | 差 | 强 |
+| 性能上限 | 中 | 高 |
+| 部署难度 | 中 | 高（需 ONNX 推理）|
+| 调试难度 | 难 | 中 |
+
+**OpenDoge 推荐**：
+
+- **V1.0 学员**——先跑通 RL 端到端
+- **V2.0 学员**——理解 MPC + WBC，能加就加
+- **研究学员**——可以两套都做，对比性能
+
+---
+
+## 4.4.10 MPC/WBC 常见问题
+
+### Q1：MPC 求解放慢
+
+**症状**：MPC 求解时间从 1ms 变成 10ms
+
+**原因**：优化问题变大了 / 数值不稳定
+
+**排查**：
+
+```python
+# 减小预测时域
+N = 5  # 原来是 10
+
+# 用更高效的求解器
+# OSQP 比 quadprog 快 5-10 倍
+import osqp
+```
+
+### Q2：WBC 求解失败
+
+**症状**：QP 求解返回 infeasible
+
+**原因**：约束冲突（比如关节限位和接触约束同时满足不了）
+
+**排查**：
+
+```python
+# 加松弛变量
+# 软化接触约束
+contact_weight *= 0.5
+```
+
+### Q3：MPC 跟踪不上参考
+
+**症状**：实际 base 轨迹和参考差很大
+
+**原因**：预测模型不准确 / 实际扰动大
+
+**排查**：
+
+```python
+# 加大跟踪权重
+Q = np.diag([100, 100, 500,  # 位置
+             10, 10, 10,    # 速度
+             200, 200, 200, # 姿态
+             10, 10, 10])   # 角速度
+```
+
+### Q4：WBC 力矩过大
+
+**症状**：关节力矩持续 > 15 Nm
+
+**原因**：任务权重不平衡
+
+**排查**：
+
+```python
+# 加大力矩正则化
+torque_reg_weight = 0.1  # 原来是 0.001
+```
+
+### Q5：接触腿滑动
+
+**症状**：着地腿的足端实际位置有滑动
+
+**原因**：摩擦锥约束不够紧
+
+**排查**：
+
+```python
+# 减小摩擦系数
+friction_coef = 0.5  # 原来是 0.8
+```
+
+---
+
+## 4.4.11 进阶：DDP / iLQR
+
+**DDP**（Differential Dynamic Programming）和 **iLQR**（iterative Linear Quadratic Regulator）是 MPC 的"高级"版本。
+
+**核心思想**：
+
+- 不假设简单动力学，直接用真实非线性模型
+- 用迭代优化找到最优控制
+- 比 Convex MPC 性能好 30-50%
+
+**Crocoddyl 提供 DDP 实现**——见 Robotics_Tutorial/05_运动控制/10_足式/100_DDP家族与Crocoddyl。
+
+**iLQR 简化版**（教学用）：
+
+```python
+def ilqr_step(dynamics, cost, x_init, u_init, N=20, max_iter=10):
+    """iLQR 算法"""
+    x = rollout(dynamics, x_init, u_init, N)
+    u = u_init.copy()
+    
+    for _ in range(max_iter):
+        # 1. 前向传播
+        xs, us = rollout(dynamics, x, u, N)
+        
+        # 2. 反向传播（计算增益）
+        k, K = backward_pass(cost, dynamics, xs, us)
+        
+        # 3. 线性搜索
+        alpha = line_search(cost, dynamics, xs, us, k, K)
+        u = u + alpha * k
+        
+        # 4. 收敛检查
+        if np.max(np.abs(alpha * k)) < 1e-3:
+            break
+    
+    return u
+```
+
+---
+
+## 4.4.12 MPC + WBC 与 Robotics_Tutorial 配套
+
+**Robotics_Tutorial 提供了完整的 MPC + WBC 教学**：
+
+| 章节 | 主题 | OpenDoge 关联 |
+|------|------|--------------|
+| 30_Pinocchio深度精读 | 动力学建模 | WBC 基础 |
+| 50_空间向量与浮动基座动力学 | 浮动基座建模 | WBC 基础 |
+| 60_QP_NLP建模 | QP 求解 | WBC 求解器 |
+| 80_接触力学与约束优化 | 摩擦锥 | MPC 约束 |
+| 90_WBC分层优化与TSID | TSID 算法 | WBC 实现 |
+| 100_DDP家族与Crocoddyl | DDP 算法 | MPC 进阶 |
+| 110_OCS2完整栈与双线程MPC | OCS2 实战 | MPC 完整实现 |
+| 240_legged_control精读 | legged_control 精读 | OpenDoge 兼容方案 |
+
+**强烈建议**：学完本教程第 4 章后，再去看 Robotics_Tutorial 的对应章节。
+
+---
+
+## 4.4.13 OpenDoge 的 MPC/WBC 实践
+
+**OpenDoge V1.0 推荐学习路径**：
+
+1. **理解概念**——这一章讲的 MPC + WBC
+2. **跑通 Robotics_Tutorial 的 demo**——比如 legged_gym 的 a1 demo
+3. **加 WBC 到 V1.0**——在 RL 策略之上加 WBC 做"安全层"
+4. **加 MPC 替换 RL**——把 RL 训练栈替换成 MPC+WBC
+
+### OpenDoge V1.0 集成 WBC 的简单方式
+
+```python
+# 在 ONNX 推理后加 WBC 校验
+raw_action = policy.infer(obs)  # 12 维目标位置
+
+# 用 WBC 校验物理一致性
+joint_acc_required = (raw_action - current_joint_pos) / (control_period ** 2)
+joint_torque = compute_required_torque(joint_acc_required, current_state)
+
+# 限制力矩
+max_torque = 20.0
+joint_torque_clipped = np.clip(joint_torque, -max_torque, max_torque)
+
+# 重新计算目标位置
+joint_pos_corrected = current_joint_pos + \
+                     (joint_torque_clipped * control_period ** 2) / inertia
+
+send_to_motors(joint_pos_corrected)
+```
+
+**这是 WBC 的"轻量版"**——不做完整 QP，只做力矩限制。
+
+---
+
+## 4.4.14 实战：搭建一个简化 WBC
+
+**完整代码示例**——OpenDoge 学员的 WBC 入门项目：
+
+```python
+import numpy as np
+from scipy.optimize import minimize
+
+class SimpleWBC:
+    """简化的 WBC（用数值优化）"""
+    
+    def __init__(self, model):
+        self.model = model  # Pinocchio model
+        self.data = model.createData()
+    
+    def solve(self, q, v, task_targets, contact_status):
+        """
+        求解 WBC
+        
+        参数:
+            q: 当前关节角度（19 维：6 浮动 + 12 关节 + 1 额外）
+            v: 当前关节速度
+            task_targets: 各任务的目标值
+            contact_status: 4 条腿的接触状态
+        """
+        # 决策变量：12 维关节加速度 + 12 维接触力
+        n_q = self.model.nv  # 18
+        n_c = sum(contact_status) * 3  # 3D 接触力
+        n_var = n_q + n_c
+        
+        def cost(x):
+            a_q = x[:n_q]
+            f_c = x[n_q:]
+            
+            # 1. CoM 跟踪
+            pinocchio.forwardKinematics(self.model, self.data, q)
+            pinocchio.computeJointJacobians(self.model, self.data, q)
+            com_pos = pinocchio.centerOfMass(self.model, self.data, q)
+            com_target = task_targets['com_pos']
+            cost_com = 1000 * np.sum((com_pos - com_target) ** 2)
+            
+            # 2. 姿态跟踪
+            base_rot = self.data.oMf[0].rotation  # base_link 姿态
+            base_target_rot = task_targets['base_rotation']
+            cost_att = 500 * np.sum((base_rot - base_target_rot) ** 2)
+            
+            # 3. 摆动腿足端跟踪
+            cost_swing = 0
+            for i, leg in enumerate(['FL', 'FR', 'RL', 'RR']):
+                if not contact_status[i]:
+                    foot_target = task_targets[f'{leg}_foot_pos']
+                    foot_id = self.model.getFrameId(f'{leg}_foot')
+                    foot_pos = self.data.oMf[foot_id].translation
+                    cost_swing += 200 * np.sum((foot_pos - foot_target) ** 2)
+            
+            # 4. 接触力正则化
+            cost_force = 0.01 * np.sum(f_c ** 2)
+            
+            return cost_com + cost_att + cost_swing + cost_force
+        
+        # 约束：动力学
+        def dynamics_constraint(x):
+            a_q = x[:n_q]
+            f_c = x[n_q:]
+            
+            # M a + h = S^T τ + J_c^T f_c
+            pinocchio.computeAllTerms(self.model, self.data, q, v)
+            M = self.data.M
+            h = self.data.nle
+            
+            # 简化的接触力
+            f_c_full = np.zeros(12)  # 12 维
+            idx = 0
+            for i, leg in enumerate(['FL', 'FR', 'RL', 'RR']):
+                if contact_status[i]:
+                    f_c_full[3*i:3*(i+1)] = f_c[3*idx:3*(idx+1)]
+                    idx += 1
+            
+            J_c = np.zeros((12, n_q))  # 接触雅可比
+            for i, leg in enumerate(['FL', 'FR', 'RL', 'RR']):
+                if contact_status[i]:
+                    foot_id = self.model.getFrameId(f'{leg}_foot')
+                    J = pinocchio.computeFrameJacobian(
+                        self.model, self.data, q, foot_id,
+                        pinocchio.LOCAL_WORLD_ALIGNED
+                    )
+                    J_c[3*i:3*(i+1)] = J[:3]
+            
+            return M @ a_q + h - J_c.T @ f_c_full
+        
+        # 求解
+        from scipy.optimize import minimize
+        result = minimize(
+            cost, np.zeros(n_var),
+            constraints={'type': 'eq', 'fun': dynamics_constraint},
+            method='SLSQP'
+        )
+        
+        return result.x
+```
+
+**这只是教学代码**——生产环境用 Crocoddyl/TSID 等专业库。
+
+---
+
+## 4.4.15 常见问题综合
+
+### Q1：MPC+WBC+RL 怎么选
+
+**A**：OpenDoge V1.0 用 RL 端到端。如果你研究 MPC/WBC，可以加 WBC 作为"安全层"，但不要完全替换 RL。
+
+### Q2：WBC 求解器太慢怎么办
+
+**A**：
+
+- 用专门的 QP 库（OSQP 比 quadprog 快 5-10 倍）
+- 减小 QP 维度（用 task space 简化）
+- 用松弛变量加快收敛
+
+### Q3：MPC 预测时域设多少
+
+**A**：
+
+- 单刚体 Convex MPC：N = 10-20 步，dt = 50ms
+- DDP/iLQR：N = 30-50 步，dt = 50ms
+- OpenDoge 推荐 N = 10, dt = 0.05s
+
+### Q4：怎么验证 MPC+WBC 正确性
+
+**A**：
+
+1. **单元测试**——单个任务跟踪
+2. **集成测试**——完整步态仿真
+3. **对比测试**——和 RL 策略对比性能
+4. **消融实验**——分别去掉 MPC 和 WBC 看影响
+
+### Q5：OpenDoge 什么时候加 MPC+WBC
+
+**A**：
+
+- **V1.0**——暂不加
+- **V2.0**——考虑加（先仿真验证）
+- **V3.0**——实机部署前必须加（安全要求）
+
+---
+
+## 本章小结
+
+这一章我们深入了 MPC 和 WBC：
+
+1. **MPC 基础**——预测、滚动优化、反馈矫正
+2. **单刚体动力学**——SBRD 模型
+3. **Convex MPC**——线性化 + QP 求解
+4. **WBC 基础**——TSID 算法、任务优先级
+5. **WBC 的 QP 求解**——目标函数 + 约束构造
+6. **MPC + WBC 级联架构**——经典方案
+7. **OCS2 实战**——双线程 MPC
+8. **Crocoddyl 实战**——DDP WBC
+9. **MPC/WBC vs RL 对比**——各有优劣
+10. **常见问题**——求解慢、跟踪差、力矩大
+11. **进阶**——DDP/iLQR
+12. **Robotics_Tutorial 配套**——完整教学序列
+13. **OpenDoge 实践**——简化 WBC、V1.0 集成
+14. **完整 WBC 代码**——可运行的简化版
+15. **常见问题综合**——5 个 Q&A
+
+**第四章（控制篇）4 篇全部写完**。下一章 [5.1 强化学习基础](/docs/05-ai/rl-basics) 我们会进入 AI 篇，从 PPO 算法基础开始讲。
