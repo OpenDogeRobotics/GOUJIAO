@@ -1,3 +1,4 @@
+import Image from 'next/image';
 import Link from 'next/link';
 import { ArrowRight, ArrowUpRight } from 'lucide-react';
 
@@ -75,7 +76,26 @@ export default function Hero() {
         </div>
 
         <div className="relative lg:mt-2">
-          <div className="relative border border-home-line bg-home-panel">
+          <figure className="group relative z-10 mx-auto w-[84%] max-w-[420px] -rotate-2 bg-white p-3 pb-10 shadow-[0_30px_60px_-28px_rgba(0,0,0,0.55)] ring-1 ring-black/10 transition-transform duration-500 hover:rotate-0 sm:max-w-[460px]">
+            <span
+              className="absolute -top-4 left-1/2 z-10 size-7 -translate-x-1/2 rounded-full bg-[radial-gradient(circle_at_35%_30%,#a6c8ff_0%,#0f62fe_45%,#002d9c_100%)] shadow-[0_8px_16px_rgba(0,0,0,0.35),inset_0_1px_1px_rgba(255,255,255,0.55)] ring-1 ring-black/20"
+              aria-hidden="true"
+            />
+            <Image
+              src="/images/opendoge-simulator.png"
+              alt="OpenDoge 浏览器仿真器，黑白点阵风格的四足机器人"
+              width={1448}
+              height={1086}
+              priority
+              sizes="(min-width: 1024px) 460px, 84vw"
+              className="h-auto w-full"
+            />
+            <figcaption className="absolute inset-x-3 bottom-3 text-center font-mono text-[10px] uppercase tracking-[0.18em] text-neutral-500">
+              OpenDoge / Simulator
+            </figcaption>
+          </figure>
+
+          <div className="relative mt-10 border border-home-line bg-home-panel">
             <span className="absolute -left-px -top-px size-2 border-l border-t border-home-accent/70" aria-hidden="true" />
             <span className="absolute -right-px -top-px size-2 border-r border-t border-home-accent/70" aria-hidden="true" />
             <span className="absolute -bottom-px -left-px size-2 border-b border-l border-home-accent/70" aria-hidden="true" />

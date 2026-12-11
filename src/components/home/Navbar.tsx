@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { ArrowUpRight, Menu, X } from 'lucide-react';
 import { ThemeSwitch } from 'fumadocs-ui/layouts/shared/slots/theme-switch';
 import GithubIcon from '@/components/github-icon';
+import { BrandMark } from '@/components/brand-mark';
 import { gitConfig } from '@/lib/shared';
 import { cn } from '@/lib/cn';
 
@@ -42,9 +43,7 @@ export default function Navbar() {
     <header className="fixed inset-x-0 top-0 z-50 border-b border-home-line bg-home-nav backdrop-blur-md">
       <div className="mx-auto flex h-16 w-full max-w-[1240px] items-center justify-between gap-6 px-5 sm:px-8">
         <Link href="/" className="group flex items-center gap-3" aria-label="狗叫教程首页">
-          <span className="flex size-7 items-center justify-center bg-home-action text-[13px] font-semibold leading-none text-home-action-fg">
-            狗
-          </span>
+          <BrandMark />
           <span className="flex flex-col leading-none">
             <span className="text-[13px] font-semibold tracking-[0.04em] text-home-fg">
               狗叫教程
@@ -113,7 +112,7 @@ export default function Navbar() {
       </div>
 
       {isOpen && (
-        <div id="home-mobile-nav" className="border-t border-home-line bg-home-bg md:hidden">
+        <div id="home-mobile-nav" className="border-y border-home-line bg-home-bg md:hidden">
           <nav className="mx-auto w-full max-w-[1240px] px-5 py-2 sm:px-8" aria-label="移动端导航">
             {navLinks.map((link, index) => (
               <Link

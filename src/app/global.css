@@ -43,10 +43,14 @@
   --gj-grid-line: rgba(22, 22, 22, 0.055);
   --gj-glow: rgba(15, 98, 254, 0.055);
 
-  --font-sans: var(--font-plex-sans), 'PingFang SC', 'Hiragino Sans GB',
-    'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
-  --font-mono: var(--font-plex-mono), 'SFMono-Regular', Menlo, Consolas,
-    'Microsoft YaHei', monospace;
+  --font-sans: 'IBM Plex Sans', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei UI',
+    'Microsoft YaHei', 'Source Han Sans SC', 'Hiragino Sans GB', 'Helvetica Neue', Arial,
+    sans-serif;
+  --font-display: 'IBM Plex Sans', 'PingFang SC', 'Noto Sans SC Light',
+    'Microsoft YaHei UI Light', 'Microsoft YaHei Light', 'Source Han Sans SC Light',
+    'Hiragino Sans GB', sans-serif;
+  --font-mono: 'IBM Plex Mono', 'SFMono-Regular', Menlo, Consolas,
+    'Noto Sans SC', 'Microsoft YaHei UI', monospace;
 
   /* Fumadocs 调色板 */
   --color-fd-background: var(--gj-bg);
@@ -240,6 +244,7 @@ h6 {
 
 /* 页面标题：IBM Display 的 Light 字重 */
 #nd-page h1 {
+  font-family: var(--font-display);
   font-size: clamp(2rem, 3.2vw, 2.5rem);
   font-weight: 300;
   line-height: 1.3;
@@ -285,6 +290,13 @@ h6 {
 .prose a:hover {
   color: var(--gj-accent-hover);
   text-decoration-thickness: 2px;
+}
+
+/* 标题里的锚点链接继承标题色，避免整段标题变成强调色 */
+.prose :is(h1, h2, h3, h4, h5, h6) a,
+.prose :is(h1, h2, h3, h4, h5, h6) a:hover {
+  color: inherit;
+  text-decoration: none;
 }
 
 .prose strong {
@@ -386,6 +398,10 @@ h6 {
 .home-page {
   background: var(--gj-bg);
   color: var(--gj-fg);
+}
+
+.home-page h1 {
+  font-family: var(--font-display);
 }
 
 .home-page :where(a, button, [tabindex]):focus-visible {

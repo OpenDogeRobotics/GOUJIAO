@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { ArrowUp } from 'lucide-react';
+import { BrandMark } from '@/components/brand-mark';
 import { gitConfig } from '@/lib/shared';
 
 type FooterLink = {
@@ -36,9 +37,7 @@ export default function Footer() {
         <div className="grid gap-12 border-t border-home-line pt-10 lg:grid-cols-[1.2fr_1fr] lg:gap-16">
           <div>
             <div className="flex items-center gap-3">
-              <span className="flex size-7 items-center justify-center bg-home-action text-[13px] font-semibold leading-none text-home-action-fg">
-                狗
-              </span>
+              <BrandMark />
               <span className="flex flex-col leading-none">
                 <span className="text-[13px] font-semibold tracking-[0.04em] text-home-fg">
                   狗叫教程

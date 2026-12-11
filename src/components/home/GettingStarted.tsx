@@ -48,7 +48,7 @@ export default function GettingStarted() {
     <section id="start" className="scroll-mt-20 border-b border-home-line bg-home-surface">
       <div className="mx-auto w-full max-w-[1240px] px-5 py-20 sm:px-8 sm:py-24">
         <div className="grid gap-12 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] lg:gap-16">
-          <div className="reveal">
+          <div className="reveal min-w-0">
             <p className="font-mono text-[11px] uppercase tracking-[0.08em] text-home-accent">
               02 / Get Started
             </p>
@@ -88,7 +88,7 @@ export default function GettingStarted() {
             </a>
           </div>
 
-          <div className="reveal self-start">
+          <div className="reveal min-w-0 self-start">
             <div className="overflow-hidden border border-home-code-line bg-home-code">
               <div className="flex items-center gap-2 border-b border-home-code-line bg-home-code-bar px-4 py-2.5">
                 <span className="size-2 rounded-full bg-home-code-fg/15" aria-hidden="true" />

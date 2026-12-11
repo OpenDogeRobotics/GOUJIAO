@@ -11,6 +11,8 @@
   },
   "dependencies": {
     "@ai-sdk/react": "^3.0.198",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
     "@openrouter/ai-sdk-provider": "^2.9.0",
     "@orama/tokenizers": "^3.1.18",
     "@radix-ui/react-presence": "^1.1.5",
