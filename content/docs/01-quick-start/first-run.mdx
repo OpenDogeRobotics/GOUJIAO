@@ -1,67 +1,128 @@
 ---
 title: 首次运行
-description: 编译代码、启动仿真，让机械狗迈出第一步
+description: 用浏览器或 MuJoCo Sim2Sim 让 OpenDoge 走起来
 ---
+
+import { DataFlow } from '@/components/docs/architecture-diagrams';
 
 # 首次运行 ▶️
 
-完成环境搭建后，让我们启动仿真，看看大狗的第一动！
+OpenDoge 有两条「零硬件」上手路径：
 
-## 启动仿真
+1. **浏览器仿真**：打开网页，选策略，直接控制；
+2. **MuJoCo Sim2Sim**：本地复现 C++ 部署控制回路，是上实机前的最后一关。
 
-### 1. 进入项目目录
+**完成标志**：看到 OpenDoge 站立，并能响应速度指令。
 
-```bash
-cd dagou-teach
-```
+## 路径 A：浏览器仿真（零安装）
 
-### 2. 启动基础仿真
+打开 [在线仿真器](https://opendogerobotics.github.io/)，选择一个策略，用 `WASD` / `QE` 或虚拟摇杆控制。
 
-```bash
-python simulation/standalone.py
-```
+页面还带地形编辑器和外部推力拖拽，适合先感受机器人能做什么。它用于演示和快速对比，**不作为训练验收标准**；正式评估走 `OpenDoge_train` 的 MuJoCo/Viser 流程。
 
-如果一切正常，你将看到 PyBullet 窗口中显示一只四足机械狗模型。
+## 路径 B：MuJoCo Sim2Sim
 
-### 3. 运行基础控制脚本
+### 前置检查
 
 ```bash
-python examples/basic_stand.py
+cd ~/workspace/OpenDoge_deploy
+source ~/workspace/.venv/bin/activate
+
+python -c "import mujoco, onnxruntime; print('deps ok')"
+ls policy
 ```
 
-机械狗应该会在仿真环境中站立并保持平衡。
+预期：
 
-## 预期效果
+- `deps ok` 能正常打印；
+- `policy/` 下有 `opendoge_flat.onnx`（48 维策略）；
+- 当前目录是 `OpenDoge_deploy` 仓库根目录。
 
-启动成功后，你应该能看到：
+如果依赖缺失，回到 [环境搭建](/docs/01-quick-start/environment-setup) 补齐。
 
-- ✅ PyBullet 仿真窗口正常显示
-- ✅ 机械狗模型加载完成
-- ✅ 机械狗保持站立姿态
-- ✅ 终端输出实时状态信息
+### 启动
+
+先看状态机，再跑策略：
+
+```bash
+# 1. 待机模式：机器人趴伏，窗口和键盘先确认正常
+python3 sim2sim/deploy_mujoco.py --mode idle
+
+# 2. 键盘 A / Space → 起立；X → 切 RL；方向键控制移动
+```
+
+也可以直接进入 RL：
+
+```bash
+python3 sim2sim/deploy_mujoco.py \
+  --mode rl \
+  --policy policy/opendoge_flat.onnx
+```
+
+默认模型是 `docs/URDF/xml/scene.xml`。要与训练侧 MJCF 对照时：
+
+```bash
+python3 sim2sim/deploy_mujoco.py \
+  --model <OpenDoge_train>/src/assets/robots/opendoge/xmls/scene_opendoge.xml \
+  --joint-convention training \
+  --mode rl \
+  --policy policy/opendoge_flat.onnx
+```
+
+### 你应该看到什么
+
+- ✅ MuJoCo 窗口正常打开，场景中有地面和 OpenDoge；
+- ✅ 机器人从趴伏起立，进入 `ActivePC` / `ActiveRL`；
+- ✅ 终端持续打印状态机、速度指令和关节状态；
+- ✅ 按方向键能控制前后左右移动，按 `B` 回到阻尼，`Backspace` 急停。
+
+<Callout title="不要急着改参数" type="warn">
+  第一次跑时，狗子可能有轻微抖动或漂移，这是正常的。先确认它「能站、能动」，再去看控制参数。
+  当前契约是：48 维观测、12 维动作、`Kp=12`、`Kd=0.5`（实机 `0.8`）、`action_scale=0.25`、默认姿态 `(0, 0.8, -1.6)`。
+</Callout>
+
+## 这一步发生了什么
+
+<DataFlow />
+
+几个关键点：
+
+- **观测**：`base_lin_vel(3) + base_ang_vel(3) + projected_gravity(3) + joint_pos_rel(12) + joint_vel_rel(12) + last_action(12) + command(3)`，共 48 维；
+- **动作**：12 维，映射到 12 个关节目标；训练与部署共用同一套符号约定；
+- **PD 控制**：`Kp=12`，训练/仿真 `Kd=0.5`，实机当前 `Kd=0.8` 以抑制振动；
+- **频率**：策略 100 Hz → 目标 200 Hz → CAN 控制环 200 Hz（当前实机配置）。
+
+## 常见问题
+
+| 现象 | 可能原因 | 解决方案 |
+|------|----------|----------|
+| `ModuleNotFoundError: No module named 'mujoco'` | 没激活虚拟环境 | `source ~/workspace/.venv/bin/activate` 后重试 |
+| `FileNotFoundError: policy/...` | 不在仓库根目录 | `cd OpenDoge_deploy`，检查 `ls policy` |
+| 有终端输出但没有窗口 | SSH 远程环境没有图形转发 | 本地运行，或 `ssh -X` / `xvfb-run` |
+| 加载 ONNX 报维度不匹配 | 用了 49 维旧策略 | 换 `policy/opendoge_flat.onnx`（48 维） |
+| 狗子一加载就摔倒 | 默认姿态或关节符号不一致 | 检查 `--joint-convention` 与 `deploy/configs/opendoge_deploy.conf` |
+| 按键没有反应 | 窗口没有获得焦点 | 先用鼠标点击 MuJoCo 窗口 |
+| 手柄找不到 `/dev/input/js*` | 2.4G dongle 需要 `xboxdrv` | 先用键盘；详见部署仓库上机手册 |
+
+更多环境类问题见 [工具栈准备 § 5.7](/docs/01-quick-start/toolchain-prep#57-常见问题)。
 
 ## 下一步探索
 
 <Cards>
-  <Card title="基础动作" href="/docs/04-control/basic-gait">
-    学习让机械狗行走、转弯和坐下
+  <Card title="📐 运动学" href="/docs/04-control/kinematics">
+    理解关节角度与足端位置如何互相转换，这是所有步态的基础。
   </Card>
-  <Card title="传感器读取" href="/docs/03-software/sensors">
-    获取 IMU 和关节角度数据
+  <Card title="🚶 步态规划" href="/docs/04-control/gait-planning">
+    学习 trot / walk / pace 的相位与触地序列，自己生成足端轨迹。
   </Card>
-  <Card title="硬件组装" href="/docs/02-hardware/assembly">
-    准备将仿真中的设计变为现实
+  <Card title="🎯 强化学习基础" href="/docs/05-ai/reinforcement-learning">
+    从 MDP、PPO 到奖励函数，理解刚才那个 ONNX 策略是怎么训出来的。
+  </Card>
+  <Card title="🏛️ 硬件架构总览" href="/docs/02-hardware/hardware-architecture">
+    看看仿真里的 12 个关节，在真机上对应哪些电机、CAN 总线和传感器。
   </Card>
 </Cards>
 
-## 常见问题排查
-
-| 问题 | 解决方案 |
-|------|----------|
-| 窗口闪退 | 检查显卡驱动，尝试无头模式 `HEADLESS=1` |
-| 模型加载失败 | 确认 `assets/` 目录存在且完整 |
-| 控制无响应 | 检查控制频率设置，确保 ≥ 100Hz |
-
 ---
 
-> 🎉 **恭喜！** 你已经成功运行了大狗仿真。接下来可以深入各个章节，探索更多功能。
+> 🎉 **恭喜**：你已经完成 OpenDoge 的第一次端到端运行。接下来可以按 [学习路线](/docs/01-quick-start/learning-path) 选择深入方向，或直接进入 [运动学](/docs/04-control/kinematics) 理解刚才的动作是怎么算出来的。

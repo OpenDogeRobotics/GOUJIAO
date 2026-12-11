@@ -1,71 +1,132 @@
 ---
 title: 环境搭建
-description: 安装必要的工具链、依赖库与仿真环境
+description: 纯仿真路线的最小环境：Python + MuJoCo + ONNX Runtime
 ---
 
 # 环境搭建 🛠️
 
-本节将指导你安装大狗项目所需的所有开发工具和依赖。
+这一篇只装「在 MuJoCo 里跑通 OpenDoge Sim2Sim」所需的最小依赖，目标是让你尽快看到机器人动起来。
+
+训练策略需要 uv + mjlab + PyTorch 和完整训练栈，步骤更长，请看 [工具栈准备](/docs/01-quick-start/toolchain-prep)。
+
+<Callout title="三条路线，按需选择" type="info">
+  **浏览器仿真（零安装）**：打开 [在线仿真器](https://opendogerobotics.github.io/)，适合先感受效果。<br />
+  **纯仿真 Sim2Sim（本页）**：Python + MuJoCo + ONNX Runtime，跑 `deploy_mujoco.py`。<br />
+  **完整训练**：[工具栈准备](/docs/01-quick-start/toolchain-prep)，安装 uv + mjlab + PyTorch/CUDA。
+</Callout>
 
 ## 系统要求
 
-- **操作系统**: Windows 10/11、macOS 13+ 或 Ubuntu 22.04+
-- **Python**: 3.10 或更高版本
-- **内存**: 建议 8GB 以上
-- **显卡**: 支持 CUDA 的 NVIDIA 显卡（可选，用于 AI 训练）
+| 项目 | 要求 | 说明 |
+|------|------|------|
+| 操作系统 | Ubuntu 22.04 / macOS 13+ / Windows 10+ | Sim2Sim 三平台都可以；实机与 CAN 调试需要 Linux |
+| Python | 3.10 或更高 | 与训练栈保持一致；部署的 Python 工具也兼容 |
+| 内存 | 8 GB 以上 | 建议 16 GB |
+| 显卡 | 非必需 | MuJoCo 可以用 CPU 渲染；训练才需要 NVIDIA GPU |
+| 磁盘 | 5 GB 可用空间 | 部署仓库 + Python 依赖 |
 
-## 安装步骤
+## 第 1 步：创建 Python 虚拟环境
 
-### 1. 克隆仓库
-
-```bash
-git clone https://github.com/your-org/dagou-teach.git
-cd dagou-teach
-```
-
-### 2. 安装 Python 依赖
+不推荐把依赖装进系统 Python。任选一种方式：
 
 ```bash
-pip install -r requirements.txt
+cd ~/workspace
+python3 -m venv .venv
+source .venv/bin/activate      # Windows: .venv\Scripts\activate
+python --version
 ```
 
-### 3. 安装仿真环境
+如果你已经在用 uv，也可以直接：
 
 ```bash
-pip install pybullet
-# 或安装 Isaac Sim（高性能仿真）
+uv venv
+source .venv/bin/activate
 ```
 
-### 4. 验证安装
+## 第 2 步：安装仿真与推理依赖
 
 ```bash
-python -c "import pybullet; print('PyBullet 安装成功')"
+pip install mujoco numpy onnxruntime
 ```
 
-## 开发工具推荐
+`deploy_mujoco.py` 只用这三个核心依赖；如果还要跑训练，请回到 [工具栈准备](/docs/01-quick-start/toolchain-prep) 安装 mjlab 与 PyTorch。
 
-<Cards>
-  <Card title="VS Code" href="https://code.visualstudio.com/">
-    推荐 IDE，配合 Python 和 C++ 扩展使用
-  </Card>
-  <Card title="Git" href="https://git-scm.com/">
-    版本控制工具
-  </Card>
-  <Card title="Docker" href="https://www.docker.com/">
-    可选，用于隔离开发环境
-  </Card>
-</Cards>
+## 第 3 步：克隆部署与描述仓库
+
+```bash
+mkdir -p ~/workspace && cd ~/workspace
+git clone https://github.com/OpenDogeRobotics/OpenDoge_deploy.git
+git clone https://github.com/OpenDogeRobotics/OpenDoge_description.git
+```
+
+Windows 用户可以把仓库放在短路径下，例如 `D:\workspace\OpenDoge_deploy`。
+
+确认策略和模型存在：
+
+```bash
+ls OpenDoge_deploy/policy
+# 预期看到 opendoge_flat.onnx
+
+ls OpenDoge_deploy/docs/URDF/xml
+# 预期看到 scene.xml / Opendoge.xml
+```
+
+## 第 4 步：验证安装
+
+```bash
+python -c "import mujoco; print('MuJoCo', mujoco.__version__)"
+python -c "import onnxruntime as ort; print('ONNX Runtime', ort.__version__)"
+```
+
+预期输出类似：
+
+```text
+MuJoCo 3.3.x
+ONNX Runtime 1.20.x
+```
+
+## 第 5 步：启动 Sim2Sim
+
+```bash
+cd ~/workspace/OpenDoge_deploy
+
+python3 sim2sim/deploy_mujoco.py \
+  --mode rl \
+  --policy policy/opendoge_flat.onnx
+```
+
+第一次启动会加载 MuJoCo 模型和 48 维 ONNX 策略，通常几秒内弹出窗口。
+
+键盘控制：
+
+| 按键 | 功能 |
+|------|------|
+| `A` / `Space` | 激活位置控制（从趴伏到站立） |
+| `X` | 切换到 RL 推理 |
+| 方向键 | 前进 / 后退 / 左右移动 |
+| `B` | 停用，回到阻尼 |
+| `Backspace` | 急停 |
+| `Esc` / `Q` | 退出 |
+
+<Callout title="第一次先别急着跑 policy" type="idea">
+  可以先用 `--mode idle` 启动，确认窗口、模型和键盘控制正常，再按 `A` 起立、`X` 切 RL。
+  这样即使策略或参数有问题，也能先看清状态机的每一步。
+</Callout>
 
 ## 常见问题
 
-**Q: Windows 上安装失败怎么办？**
+| 问题 | 解决方案 |
+|------|----------|
+| `ModuleNotFoundError: No module named 'mujoco'` | 确认虚拟环境已激活：`source .venv/bin/activate` |
+| `FileNotFoundError: policy/opendoge_flat.onnx` | 在 `OpenDoge_deploy` 根目录执行，或传绝对路径 |
+| 有终端输出但没有窗口 | SSH 远程环境没有图形转发；本地运行，或 `ssh -X` / `xvfb-run` |
+| 加载 ONNX 报输入维度不匹配 | 当前运行时只支持 48 维策略；不要用 49 维 `opendoge_r5.onnx` |
+| 机器人一加载就摔倒 | 检查默认姿态、关节符号与 `Kp=12` / `action_scale=0.25`；先看 `--mode idle` |
+| 键盘没有反应 | 先用鼠标点击 MuJoCo 窗口，再按键 |
+| macOS / Windows 手柄不可用 | 手柄映射依赖 Linux joystick；先用键盘控制 |
 
-A: 尝试使用 WSL2 或 Docker 环境。
-
-**Q: 需要购买硬件才能开始吗？**
-
-A: 不需要！所有教程都支持纯仿真环境运行。
+更多环境类问题见 [工具栈准备 § 5.7](/docs/01-quick-start/toolchain-prep#57-常见问题)。
 
 ---
 
-> 📚 下一步: [首次运行](/docs/01-quick-start/first-run)
+> 📚 **下一步**：[首次运行](/docs/01-quick-start/first-run) —— 用浏览器或 MuJoCo Sim2Sim 看 OpenDoge 走起来。

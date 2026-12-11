@@ -1,890 +1,317 @@
 ---
 title: 通信协议与 SocketCAN
-description: CAN 总线配置、EL05 电机协议、串口 IMU 协议、命令/数据流
+description: CHIWU 4×CAN、EL05 运控帧、IMU 串口与手柄命令文件
 ---
 
 # 通信协议与 SocketCAN 📡
 
 ## 这一章在干嘛
 
-上一章你学了 OpenDoge 的软件架构总览——5 层结构 + 单进程 + 4 状态。这一章进入 Layer 3——**通信层**。
+上一章你学了 `opendoge_deploy` 的单进程架构。这一章进入通信层：命令怎么进来、IMU 怎么进来、CAN 帧怎么下发、反馈怎么读回。
 
 读完这一章你应该得到：
 
-1. **理解 SocketCAN 配置**——4 路 CAN 接口怎么设置、虚拟 CAN 怎么用
-2. **掌握 EL05 电机协议**——CAN 帧格式、命令/反馈结构
-3. **会用串口读 IMU**——DM-IMU-L1 协议解析
-4. **理解 OpenDoge 的命令流**——手柄/键盘 → 命令文件 → 控制循环
+1. 一份 **CHIWU 4×CAN 配置清单**——can0–can3、1 Mbps、经典 CAN；
+2. 一套 **EL05 通信模型**——命令帧、反馈帧、使能/停止/参数读写；
+3. 一个 **IMU 串口链路**——USB 虚拟串口、921600、状态文件与时间戳；
+4. 一条 **手柄命令流**——Linux joystick → 命令文件 → 控制循环。
+
+<Callout title="当前不是 ROS2 通信" type="warn">
+  `opendoge_deploy` 不订阅 ROS topic，也不运行 `ros2_control`。输入是**文件**（命令 / IMU）+ **SocketCAN**，
+  输出是 CAN 运控帧和状态 JSON。ROS 1 只用于 `OpenDoge_description` 的可视化。
+</Callout>
 
 ---
 
-## 3.2.1 CAN 总线基础回顾
+## 3.2.1 CAN 总线基础
 
-CAN（Controller Area Network）是汽车和工业控制领域最常用的现场总线。在四足机器人里，CAN 是电机通信的事实标准。
+CAN 是四足机器人电机通信的事实标准。OpenDoge V1.1 使用**经典 CAN 1 Mbps**，不是 CAN FD。
 
-### CAN 关键特性
-
-| 特性 | 数值 | 含义 |
+| 特性 | 数值 | 说明 |
 |------|------|------|
-| 最高速率 | 1 Mbps | OpenDoge 用 1 Mbps |
-| 最大节点数 | 110 | 远多于 OpenDoge 用的 12 个 |
-| 帧类型 | 数据帧 / 远程帧 / 错误帧 / 过载帧 | OpenDoge 只用数据帧 |
-| 仲裁机制 | CSMA/CD + 优先级 | 11-bit ID 决定优先级 |
-| 错误检测 | CRC + ACK + 位填充 | 检错能力极强 |
-| 传输距离 | 1 Mbps 时 < 40m | 四足机器人绰绰有余 |
+| 速率 | 1 Mbps | CHIWU 与 EL05 都按这个配置 |
+| 帧类型 | 标准帧 / 数据帧 | 8 字节数据 |
+| 拓扑 | 4 路独立总线 | 每条腿一路，故障隔离 |
+| 终端电阻 | 总线两端各 120Ω | 用万用表测 CAN_H/CAN_L 应约 60Ω |
 
-### CAN 帧结构
+**为什么每条腿一路 CAN**：
 
-```
-┌──────────────────────────────────────────┐
-│  CAN 数据帧（标准帧，11 位 ID）            │
-├──────────────────────────────────────────┤
-│  帧起始（SOF）  1 bit                      │
-│  仲裁 ID       11 bit  ← 决定消息优先级     │
-│  RTR           1 bit   ← 数据帧/远程帧     │
-│  IDE           1 bit   ← 标准帧/扩展帧     │
-│  r0            1 bit                      │
-│  DLC           4 bit   ← 数据长度（0-8 字节）│
-│  Data          0-64 bit                   │
-│  CRC           15 bit                      │
-│  ACK           2 bit                       │
-│  帧结束（EOF）  7 bit                      │
-└──────────────────────────────────────────┘
-```
-
-**OpenDoge 用的 CAN 帧**：
-
-- 标准帧（11 位 ID）
-- 数据帧（不远程帧）
-- 数据长度 8 字节
-- 1 Mbps 波特率
+- 一条腿的线束/总线故障不影响其他腿；
+- 每条总线只有 3 个电机，负载和延迟可控；
+- 12 个电机 ID 可以按腿连续分配，代码映射简单。
 
 ---
 
-## 3.2.2 SocketCAN：Linux 内核原生 CAN 支持
+## 3.2.2 CHIWU 4×CAN 配置
 
-SocketCAN 是 Linux 内核从 2.6.25 起的原生 CAN 协议栈。**OpenDoge 选 SocketCAN 的核心原因**：它是 Linux 标准接口，不用装第三方 SDK。
+OpenDoge V1.1 使用 **CHIWU（赤乌）4×CAN 适配器**，通过 USB 暴露为原生 SocketCAN 接口 can0–can3。
 
-### SocketCAN 优势
-
-| 特性 | SocketCAN | 传统 CAN SDK（如 libpcan）|
-|------|-----------|--------------------------|
-| Linux 内核原生 | ✅ | ❌ |
-| BSD socket 风格 API | ✅ | ❌ |
-| 多进程可同时访问 | ✅ | ❌ |
-| 内核级流量控制 | ✅ | ❌ |
-| can-utils 调试工具 | ✅ | ❌ |
-
-### 加载 CAN 内核模块
+### 加载驱动与配置
 
 ```bash
 # 加载 CAN 子系统
 sudo modprobe can
 sudo modprobe can_raw
 sudo modprobe can_dev
-sudo modprobe can_bcm      # CAN 广播管理（可选）
 
-# 加载 USB2CAN 适配器驱动
-# 根据硬件选择
-sudo modprobe gs_usb       # 主流 USB2CAN 适配器
-sudo modprobe usb_8dev     # 8devices USB2CAN
-sudo modprobe peak_usb     # PEAK-System USB
+# CHIWU 通常走 gs_usb；具体以硬件为准
+sudo modprobe gs_usb
 
-# 验证模块加载
-lsmod | grep can
-# 应该看到 can, can_raw, can_dev, gs_usb 等模块
-```
-
-### 配置 4 路 CAN 接口
-
-OpenDoge 用一个 USB 转 4 路 CAN 模块，对应 can0/can1/can2/can3：
-
-```bash
-# 配置 can0
-sudo ip link set can0 down       # 先关闭（如果之前 up 过）
-sudo ip link set can0 type can bitrate 1000000
-sudo ip link set can0 up
-
-# 配置 can1
-sudo ip link set can1 type can bitrate 1000000
-sudo ip link set can1 up
-
-# 配置 can2
-sudo ip link set can2 type can bitrate 1000000
-sudo ip link set can2 up
-
-# 配置 can3
-sudo ip link set can3 type can bitrate 1000000
-sudo ip link set can3 up
-
-# 验证
-ip link show can0
-ip link show can1
-ip link show can2
-ip link show can3
-# 所有接口应该显示 state UP
-```
-
-**关键参数**：
-
-- **bitrate 1000000**：1 Mbps（OpenDoge 默认）
-- **sample-point**：默认 87.5%（CAN 标准推荐）
-- **其他选项**：tq、prop-seg、phase-seg1、phase-seg2 保持默认
-
-### 启动脚本（OpenDoge_firmware/scripts/setup_can.sh）
-
-```bash
-#!/bin/bash
-# setup_can.sh - 配置 4 路 CAN 接口
-
-set -e
-
-# 检查权限
-if [[ $EUID -ne 0 ]]; then
-    echo "This script must be run as root"
-    exit 1
-fi
-
-# 加载内核模块
-modprobe can
-modprobe can_raw
-modprobe can_dev
-modprobe gs_usb 2>/dev/null || true
-
-# 等待设备识别
-sleep 1
-
-# 检查 USB 设备
-if ! lsusb | grep -q "CAN"; then
-    echo "ERROR: USB2CAN device not found"
-    exit 1
-fi
-
-# 配置 4 路 CAN
+# 配置 4 路经典 CAN，1 Mbps
 for i in 0 1 2 3; do
-    ip link set can${i} down 2>/dev/null || true
-    ip link set can${i} type can bitrate 1000000
-    ip link set can${i} up
-    echo "can${i}: UP at 1Mbps"
+  sudo ip link set can${i} down 2>/dev/null || true
+  sudo ip link set can${i} type can bitrate 1000000
+  sudo ip link set can${i} up
 done
 
 # 验证
-ip link show can0 can1 can2 can3
+ip -details link show can0
+# 应看到 state UP、bitrate 1000000，且没有 CAN FD
 ```
 
----
+### 使用 systemd 管理（推荐）
 
-## 3.2.3 虚拟 CAN：开发调试神器
-
-**vCAN（Virtual CAN）** 是 SocketCAN 提供的虚拟接口，**不需要任何硬件**就能开发调试：
+部署仓库提供了一键安装脚本：
 
 ```bash
-# 加载 vcan 模块
-sudo modprobe vcan
-
-# 创建 vcan0
-sudo ip link add dev vcan0 type vcan
-sudo ip link set vcan0 up
-
-# 验证
-ip link show vcan0
+cd ~/workspace/OpenDoge_deploy
+bash scripts/install_services.sh
 ```
 
-**vCAN 的工作原理**：
-
-- 内核内部维护一个虚拟 CAN 网络
-- 写入 vcan0 的帧会从 vcan0 读出来
-- 完全模拟真实 CAN 的行为
-
-**OpenDoge 用 vCAN 做什么**：
-
-- **dry-run 模式**——不连真实电机，但完整跑通控制循环
-- **单元测试**——在 CI/CD 里测试 CAN 通信逻辑
-- **开发调试**——在没电机的环境开发新功能
-
-### dry-run 模式
-
-```bash
-# OpenDoge_firmware 的 dry-run 启动
-./scripts/start_robot.sh dry
-```
-
-**dry-run 模式做了**：
-
-1. 创建 vcan0/1/2/3
-2. 启动 opendoge_deploy，但连接到 vcan 而非真实硬件
-3. 状态机、策略、PD 控制都正常运行
-4. CAN 帧写入 vcan 后被读回，控制循环可以完整跑
-
----
-
-## 3.2.4 EL05 电机 CAN 协议详解
-
-EL05/RobStride 电机通过 CAN 总线通信，每个电机是总线上的一个节点。
-
-### 通信拓扑
-
-```
-                    USB2CAN 适配器
-                         │
-                ┌────────┴────────┐
-                │     can0        │
-                │   ┌───┬───┬───┐│
-                │   │ 1 │ 2 │ 3 ││  ← 3 个电机
-                │   └─┬─┴─┬─┴─┬─┘│
-                │     │   │   │  │
-                │     Hip Thi Cal│  ← hip/thigh/calf
-                └─────────────────┘
-```
-
-**每条腿一个 CAN 总线**，总线内 3 个电机的 CAN ID 是 0x01-0x03（can0）到 0x0A-0x0C（can3）。
-
-### CAN ID 详细分配
-
-| CAN 总线 | 物理腿 | 电机 ID 范围 | 关节对应 |
-|---------|--------|------------|---------|
-| can0 | FL（左前）| 0x01 - 0x03 | hip=0x01, thigh=0x02, calf=0x03 |
-| can1 | FR（右前）| 0x04 - 0x06 | hip=0x04, thigh=0x05, calf=0x06 |
-| can2 | RL（左后）| 0x07 - 0x09 | hip=0x07, thigh=0x08, calf=0x09 |
-| can3 | RR（右后）| 0x0A - 0x0C | hip=0x0A, thigh=0x0B, calf=0x0C |
-
-**为什么这样设计**：
-
-- **故障隔离**——一条腿的 CAN 断了不影响其他腿
-- **代码循环**——每条腿 3 个电机，循环 3 次
-- **符号化**——电机 1-12 对应髋-膝-踝 12 个关节，调试时容易记忆
-
-### EL05 控制命令帧（主控 → 电机）
-
-**8 字节数据帧，固定格式**：
-
-```
-┌──────────────────────────────────────────────────┐
-│  Byte 0   │  Byte 1   │  Byte 2   │  Byte 3     │
-│  Position High  Byte  │  Position Low Byte     │  ← 目标位置（16 bit）
-├──────────────────────────────────────────────────┤
-│  Byte 4   │  Byte 5   │  Byte 6   │  Byte 7     │
-│  Velocity High  Byte  │  Velocity Low Byte     │  ← 目标速度（16 bit）
-├──────────────────────────────────────────────────┤
-│  Byte 8   │  Byte 9   │  Byte 10  │  Byte 11    │
-│  Kp High Byte        │  Kp Low Byte           │  ← 位置环增益（16 bit）
-├──────────────────────────────────────────────────┤
-│  Byte 12  │  Byte 13  │  Byte 14  │  Byte 15    │
-│  Kd High Byte        │  Kd Low Byte           │  ← 速度环增益（16 bit）
-├──────────────────────────────────────────────────┤
-│  Byte 16  │  Byte 17  │                           │
-│  Torque High Byte    │  Torque Low Byte         │  ← 前馈力矩（16 bit）
-└──────────────────────────────────────────────────┘
-```
-
-**单位换算**：
-
-| 字段 | 整数范围 | 物理范围 | 单位换算 |
-|------|---------|---------|---------|
-| Position | -32768 ~ +32767 | -3.2768 ~ +3.2767 rad | 0.0001 rad / bit |
-| Velocity | -32768 ~ +32767 | -32.768 ~ +32.767 rad/s | 0.001 rad/s / bit |
-| Kp | 0 ~ 65535 | 0 ~ 655.35 | 0.01 / bit |
-| Kd | 0 ~ 65535 | 0 ~ 65.535 | 0.001 / bit |
-| Torque | -32768 ~ +32767 | -32.768 ~ +32.767 Nm | 0.001 Nm / bit |
-
-### 完整 C++ 实现
-
-```cpp
-// el05_socketcan.cpp
-
-#include <linux/can.h>
-#include <linux/can/raw.h>
-#include <sys/socket.h>
-#include <net/if.h>
-#include <unistd.h>
-#include <cstring>
-
-class EL05Driver {
-public:
-    EL05Driver(const std::string& can_interface, int motor_id) 
-        : can_interface_(can_interface), motor_id_(motor_id) {
-        open_socket();
-    }
-    
-    ~EL05Driver() {
-        if (socket_fd_ >= 0) {
-            close(socket_fd_);
-        }
-    }
-    
-    // 发送控制命令
-    bool send_command(float pos, float vel, float torque, 
-                      float kp, float kd) {
-        struct can_frame frame;
-        frame.can_id = motor_id_;
-        frame.can_dlc = 8;
-        std::memset(frame.data, 0, 8);
-        
-        // 单位换算
-        int16_t pos_int = static_cast<int16_t>(pos * 10000.0f);
-        int16_t vel_int = static_cast<int16_t>(vel * 1000.0f);
-        int16_t kp_int = static_cast<int16_t>(kp * 100.0f);
-        int16_t kd_int = static_cast<int16_t>(kd * 1000.0f);
-        int16_t torque_int = static_cast<int16_t>(torque * 1000.0f);
-        
-        // 打包到 8 字节
-        frame.data[0] = (pos_int >> 8) & 0xFF;
-        frame.data[1] = pos_int & 0xFF;
-        frame.data[2] = (vel_int >> 8) & 0xFF;
-        frame.data[3] = vel_int & 0xFF;
-        frame.data[4] = (kp_int >> 8) & 0xFF;
-        frame.data[5] = kp_int & 0xFF;
-        frame.data[6] = (kd_int >> 8) & 0xFF;
-        frame.data[7] = kd_int & 0xFF;
-        
-        // 力矩通过单独的帧发送
-        struct can_frame torque_frame;
-        torque_frame.can_id = motor_id_ + 0x100;  // 力矩帧用不同的 ID
-        torque_frame.can_dlc = 4;
-        torque_frame.data[0] = (torque_int >> 8) & 0xFF;
-        torque_frame.data[1] = torque_int & 0xFF;
-        torque_frame.data[2] = 0;
-        torque_frame.data[3] = 0;
-        
-        // 发送两帧
-        int n1 = write(socket_fd_, &frame, sizeof(frame));
-        int n2 = write(socket_fd_, &torque_frame, sizeof(torque_frame));
-        
-        return (n1 > 0 && n2 > 0);
-    }
-    
-    // 接收反馈
-    bool receive_feedback(EL05Feedback& fb) {
-        struct can_frame frame;
-        int n = read(socket_fd_, &frame, sizeof(frame));
-        if (n <= 0 || frame.can_id != motor_id_ + 0x200) {
-            return false;  // 不是这个电机的反馈
-        }
-        
-        int16_t pos_int = (frame.data[0] << 8) | frame.data[1];
-        int16_t vel_int = (frame.data[2] << 8) | frame.data[3];
-        int16_t torque_int = (frame.data[4] << 8) | frame.data[5];
-        int16_t temp_int = (frame.data[6] << 8) | frame.data[7];
-        
-        fb.position = pos_int / 10000.0f;
-        fb.velocity = vel_int / 1000.0f;
-        fb.torque = torque_int / 1000.0f;
-        fb.temperature = temp_int / 10.0f;
-        fb.motor_id = motor_id_;
-        fb.timestamp_us = get_time_us();
-        
-        return true;
-    }
-    
-private:
-    std::string can_interface_;
-    int motor_id_;
-    int socket_fd_ = -1;
-    
-    void open_socket() {
-        socket_fd_ = socket(PF_CAN, SOCK_RAW, CAN_RAW);
-        if (socket_fd_ < 0) {
-            throw std::runtime_error("Failed to open CAN socket");
-        }
-        
-        struct ifreq ifr;
-        std::strncpy(ifr.ifr_name, can_interface_.c_str(), IFNAMSIZ);
-        if (ioctl(socket_fd_, SIOCGIFINDEX, &ifr) < 0) {
-            close(socket_fd_);
-            throw std::runtime_error("Failed to get CAN interface index");
-        }
-        
-        struct sockaddr_can addr;
-        std::memset(&addr, 0, sizeof(addr));
-        addr.can_family = AF_CAN;
-        addr.can_ifindex = ifr.ifr_ifindex;
-        
-        if (bind(socket_fd_, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
-            close(socket_fd_);
-            throw std::runtime_error("Failed to bind CAN socket");
-        }
-    }
-    
-    uint64_t get_time_us() {
-        return std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::high_resolution_clock::now().time_since_epoch()
-        ).count();
-    }
-};
-```
-
-### 12 个电机的管理
-
-```cpp
-class EL05Bus {
-    std::array<std::unique_ptr<EL05Driver>, 12> drivers_;
-    
-public:
-    EL05Bus() {
-        // can0: FL 腿 (0x01-0x03)
-        drivers_[0] = std::make_unique<EL05Driver>("can0", 0x01);  // FL hip
-        drivers_[1] = std::make_unique<EL05Driver>("can0", 0x02);  // FL thigh
-        drivers_[2] = std::make_unique<EL05Driver>("can0", 0x03);  // FL calf
-        
-        // can1: FR 腿 (0x04-0x06)
-        drivers_[3] = std::make_unique<EL05Driver>("can1", 0x04);  // FR hip
-        drivers_[4] = std::make_unique<EL05Driver>("can1", 0x05);  // FR thigh
-        drivers_[5] = std::make_unique<EL05Driver>("can1", 0x06);  // FR calf
-        
-        // can2: RL 腿 (0x07-0x09)
-        drivers_[6] = std::make_unique<EL05Driver>("can2", 0x07);  // RL hip
-        drivers_[7] = std::make_unique<EL05Driver>("can2", 0x08);  // RL thigh
-        drivers_[8] = std::make_unique<EL05Driver>("can2", 0x09);  // RL calf
-        
-        // can3: RR 腿 (0x0A-0x0C)
-        drivers_[9]  = std::make_unique<EL05Driver>("can3", 0x0A);  // RR hip
-        drivers_[10] = std::make_unique<EL05Driver>("can3", 0x0B);  // RR thigh
-        drivers_[11] = std::make_unique<EL05Driver>("can3", 0x0C);  // RR calf
-    }
-    
-    // 发送 12 个电机的命令
-    void send_all_commands(const std::array<float, 12>& positions,
-                          const std::array<float, 12>& velocities,
-                          const std::array<float, 12>& torques,
-                          const std::array<float, 12>& kps,
-                          const std::array<float, 12>& kds) {
-        for (int i = 0; i < 12; i++) {
-            drivers_[i]->send_command(
-                positions[i], velocities[i], torques[i], 
-                kps[i], kds[i]
-            );
-        }
-    }
-    
-    // 读取 12 个电机的反馈
-    void read_all_feedback(std::array<EL05Feedback, 12>& fbs) {
-        for (int i = 0; i < 12; i++) {
-            drivers_[i]->receive_feedback(fbs[i]);
-        }
-    }
-};
-```
-
----
-
-## 3.2.5 IMU 串口协议：DM-IMU-L1
-
-OpenDoge 用串口读 IMU。DM-IMU-L1 是 USB-TTL 串口，**注意不是 CAN 总线**。
-
-### 串口配置
-
-| 参数 | 数值 |
-|------|------|
-| 设备 | /dev/ttyUSB0（默认）|
-| 波特率 | 115200 bps |
-| 数据位 | 8 |
-| 停止位 | 1 |
-| 校验 | 无 |
-| 流控 | 无 |
-
-### 数据帧格式
-
-DM-IMU-L1 的数据帧是固定 26 字节：
-
-```
-┌────────┬────────┬────────┬────────┬────────┬─────┐
-│ Header │ ax     │ ay     │ az     │ gx     │ ... │
-│ 2 byte │ 4 byte │ 4 byte │ 4 byte │ 4 byte │ ... │
-│ 0xAA55 │ float  │ float  │ float  │ float  │ ... │
-└────────┴────────┴────────┴────────┴────────┴─────┘
-```
-
-**完整格式**：
-
-| 偏移 | 长度 | 类型 | 字段 |
-|------|------|------|------|
-| 0 | 2 | uint8[2] | 帧头 (0xAA, 0x55) |
-| 2 | 4 | float | ax（X 轴加速度，m/s²）|
-| 6 | 4 | float | ay（Y 轴加速度，m/s²）|
-| 10 | 4 | float | az（Z 轴加速度，m/s²）|
-| 14 | 4 | float | gx（X 轴角速度，rad/s）|
-| 18 | 4 | float | gy（Y 轴角速度，rad/s）|
-| 22 | 4 | float | gz（Z 轴角速度，rad/s）|
-
-### Python 解析代码（dm_imu_bridge.py）
-
-```python
-import serial
-import struct
-import time
-import numpy as np
-import argparse
-
-class DMIMUBridge:
-    def __init__(self, port='/dev/ttyUSB0', baud=115200, output_file='/tmp/imu_state.txt'):
-        self.ser = serial.Serial(port, baud, timeout=0.005)
-        self.output_file = output_file
-        self.frame_header = b'\xAA\x55'
-        self.frame_length = 24
-        self.latest_data = None
-        self.running = True
-    
-    def parse_frame(self, header, payload):
-        if len(payload) != self.frame_length:
-            return None
-        
-        # 解析 6 个 float
-        ax, ay, az, gx, gy, gz = struct.unpack('<6f', payload)
-        
-        return {
-            'timestamp': time.time(),
-            'acc': np.array([ax, ay, az]),
-            'gyro': np.array([gx, gy, gz])
-        }
-    
-    def read_frame(self):
-        """读取一个完整的 IMU 数据帧"""
-        while self.running:
-            # 查找帧头
-            byte1 = self.ser.read(1)
-            if byte1 != b'\xAA':
-                continue
-            
-            byte2 = self.ser.read(1)
-            if byte2 != b'\x55':
-                continue
-            
-            # 读取 24 字节数据
-            payload = self.ser.read(self.frame_length)
-            if len(payload) != self.frame_length:
-                continue
-            
-            return self.parse_frame(byte1 + byte2, payload)
-        
-        return None
-    
-    def run(self):
-        """主循环：读取 IMU 数据并写入文件"""
-        with open(self.output_file, 'w') as f:
-            f.write("# timestamp, ax, ay, az, gx, gy, gz\n")
-            
-            while self.running:
-                data = self.read_frame()
-                if data:
-                    self.latest_data = data
-                    # 写入文件供 opendoge_deploy 读取
-                    f.write(f"{data['timestamp']:.6f}, "
-                            f"{data['acc'][0]:.4f}, {data['acc'][1]:.4f}, {data['acc'][2]:.4f}, "
-                            f"{data['gyro'][0]:.4f}, {data['gyro'][1]:.4f}, {data['gyro'][2]:.4f}\n")
-                    f.flush()
-    
-    def close(self):
-        self.running = False
-        self.ser.close()
-
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--port', default='/dev/ttyUSB0')
-    parser.add_argument('--baud', type=int, default=115200)
-    parser.add_argument('--output', default='/tmp/imu_state.txt')
-    args = parser.parse_args()
-    
-    bridge = DMIMUBridge(args.port, args.baud, args.output)
-    try:
-        bridge.run()
-    except KeyboardInterrupt:
-        bridge.close()
-```
-
-### C++ 解析代码（opendoge_deploy 内）
-
-```cpp
-class IMUDriver {
-    int serial_fd_;
-    std::string device_path_;
-    
-public:
-    IMUDriver(const std::string& device = "/dev/ttyUSB0", int baud = 115200) 
-        : device_path_(device) {
-        open_serial(baud);
-    }
-    
-    bool read(IMUData& data) {
-        uint8_t buffer[26];
-        int n = read(serial_fd_, buffer, 26);
-        if (n != 26) return false;
-        
-        // 校验帧头
-        if (buffer[0] != 0xAA || buffer[1] != 0x55) return false;
-        
-        // 解析 6 个 float（小端序）
-        data.ax = *reinterpret_cast<float*>(&buffer[2]);
-        data.ay = *reinterpret_cast<float*>(&buffer[6]);
-        data.az = *reinterpret_cast<float*>(&buffer[10]);
-        data.gx = *reinterpret_cast<float*>(&buffer[14]);
-        data.gy = *reinterpret_cast<float*>(&buffer[18]);
-        data.gz = *reinterpret_cast<float*>(&buffer[22]);
-        data.timestamp_us = get_time_us();
-        
-        return true;
-    }
-    
-private:
-    void open_serial(int baud) {
-        serial_fd_ = open(device_path_.c_str(), O_RDWR | O_NOCTTY);
-        if (serial_fd_ < 0) {
-            throw std::runtime_error("Failed to open serial port");
-        }
-        
-        struct termios tty;
-        tcgetattr(serial_fd_, &tty);
-        cfsetispeed(&tty, B115200);
-        cfsetospeed(&tty, B115200);
-        tty.c_cflag |= (CLOCAL | CREAD);
-        tty.c_cflag &= ~PARENB;
-        tty.c_cflag &= ~CSTOPB;
-        tty.c_cflag &= ~CSIZE;
-        tty.c_cflag |= CS8;
-        tcsetattr(serial_fd_, TCSANOW, &tty);
-    }
-};
-```
-
-### 串口 vs 文件：为什么 IMU 数据走文件
-
-**OpenDoge 的特殊设计**：
-
-- IMU 数据**不直接给** opendoge_deploy
-- 而是由 `dm_imu_bridge.py` 读串口、写入 `/tmp/imu_state.txt`
-- `opendoge_deploy` 周期性读这个文件
-
-**为什么这么做**：
-
-1. **解耦**——IMU 硬件故障不会影响控制循环
-2. **可重放**——可以录制 IMU 数据，离线重放调试
-3. **避免阻塞**——串口读取可能阻塞，文件读取不会
-4. **简化代码**——控制循环只关心"读最新数据"，不关心 IMU 协议
-
-**代价**：每次读文件有 1-2ms 延迟，但 500Hz IMU 频率下完全够用。
-
----
-
-## 3.2.6 命令流：手柄/键盘 → 控制循环
-
-**用户意图**通过命令文件传到 opendoge_deploy：
-
-```
-Xbox 手柄  ──→  joystick_bridge.py  ──→  /tmp/cmd_vel.txt
-键盘        ──→  keyboard_teleop.py  ──→  /tmp/cmd_vel.txt
-ROS2 topic ──→  cmd_bridge_node      ──→  /tmp/cmd_vel.txt
-                                              │
-                                              ▼
-                              opendoge_deploy 周期性读
-```
-
-**命令文件格式**（`/tmp/cmd_vel.txt`）：
+安装后由 systemd 管理：
 
 ```text
-# timestamp, vx, vy, wz
-1700000000.123, 0.3, 0.0, 0.0
+opendoge-can.service      → can0–can3
+opendoge-imu.service      → IMU bridge
+opendoge-joystick.service → 手柄 bridge
+opendoge-xboxdrv.service  → 2.4G 手柄驱动
 ```
 
-- `vx`：前进速度（m/s）
-- `vy`：侧向速度（m/s）
-- `wz`：旋转角速度（rad/s）
+检查：
 
-### joystick_bridge.py
-
-```python
-import pygame
-import time
-
-class JoystickBridge:
-    def __init__(self, output_file='/tmp/cmd_vel.txt'):
-        pygame.init()
-        self.joystick = pygame.joystick.Joystick(0)
-        self.joystick.init()
-        self.output_file = output_file
-        self.running = True
-    
-    def run(self):
-        # 手柄轴映射
-        # axis 1: 左摇杆 Y（前进后退）
-        # axis 0: 左摇杆 X（左右平移）
-        # axis 3: 右摇杆 X（左右旋转）
-        
-        with open(self.output_file, 'w') as f:
-            while self.running:
-                pygame.event.pump()
-                
-                # 读取手柄状态
-                vx = -self.joystick.get_axis(1) * 0.5  # m/s
-                vy = -self.joystick.get_axis(0) * 0.3  # m/s
-                wz = -self.joystick.get_axis(3) * 0.5  # rad/s
-                
-                # 死区
-                if abs(vx) < 0.05: vx = 0
-                if abs(vy) < 0.05: vy = 0
-                if abs(wz) < 0.05: wz = 0
-                
-                # 写入文件
-                f.write(f"{time.time():.3f}, {vx:.3f}, {vy:.3f}, {wz:.3f}\n")
-                f.flush()
-                
-                time.sleep(0.01)  # 100 Hz
-
-if __name__ == '__main__':
-    bridge = JoystickBridge()
-    bridge.run()
+```bash
+./scripts/start_robot.sh verify
+# 应看到 can0-3 UP、1 Mbps、classic CAN，IMU/手柄服务 active
 ```
 
-### C++ 读命令文件
-
-```cpp
-class CommandReader {
-    std::string cmd_file_;
-    std::array<float, 3> latest_cmd_ = {0, 0, 0};
-    std::chrono::steady_clock::time_point last_update_;
-    
-public:
-    CommandReader(const std::string& file = "/tmp/cmd_vel.txt") 
-        : cmd_file_(file) {}
-    
-    std::array<float, 3> read() {
-        std::ifstream f(cmd_file_);
-        if (!f.is_open()) return latest_cmd_;
-        
-        // 读取最后一行（最新的命令）
-        std::string line, last_line;
-        while (std::getline(f, line)) {
-            if (line[0] != '#') last_line = line;
-        }
-        
-        // 解析 "timestamp, vx, vy, wz"
-        if (!last_line.empty()) {
-            float ts, vx, vy, wz;
-            if (sscanf(last_line.c_str(), "%f, %f, %f, %f", 
-                      &ts, &vx, &vy, &wz) == 4) {
-                latest_cmd_ = {vx, vy, wz};
-            }
-        }
-        
-        return latest_cmd_;
-    }
-};
-```
+<Callout title="vCAN 只用于离线测试" type="warn">
+  `vcan` 与 CHIWU 的原生 `can0–can3` 同名。测试前先 `sudo systemctl stop opendoge-can` 并拔掉 USB-CAN，
+  测完删除 vcan 再恢复；否则 `verify` 会把 vcan 当成真实总线。
+</Callout>
 
 ---
 
-## 3.2.7 通信层常见问题排查
+## 3.2.3 电机映射
 
-### Q1：can0 启动失败
+每条 CAN 总线带一条腿的 3 个 EL05：
 
-**症状**：`ip link set can0 up` 报 `RTNETLINK answers: Device or resource busy`
+| CAN | 腿 | 电机 ID（hip / thigh / calf） |
+|-----|----|------------------------------|
+| can0 | 左前 FL | 1 / 2 / 3 |
+| can1 | 右前 FR | 4 / 5 / 6 |
+| can2 | 左后 RL | 7 / 8 / 9 |
+| can3 | 右后 RR | 10 / 11 / 12 |
 
-**排查**：
+关节命名统一为：
 
-```bash
-# 1. 关闭接口
-sudo ip link set can0 down
-
-# 2. 检查是否有进程占用
-sudo lsof | grep can0
-
-# 3. 重启网络
-sudo systemctl restart systemd-networkd
-
-# 4. 重新配置
-sudo ip link set can0 type can bitrate 1000000
-sudo ip link set can0 up
+```text
+FL_hip_joint, FL_thigh_joint, FL_calf_joint
+FR_hip_joint, FR_thigh_joint, FR_calf_joint
+RL_hip_joint, RL_thigh_joint, RL_calf_joint
+RR_hip_joint, RR_thigh_joint, RR_calf_joint
 ```
 
-### Q2：CAN 通信丢帧
+ONNX 的 12 维输出按这个顺序 1:1 映射到电机 ID，不额外排序。
 
-**症状**：`candump` 看到反馈不连续
+---
 
-**排查**：
+## 3.2.4 EL05 运控帧与反馈
 
-```bash
-# 1. 检查波特率是否统一
-ip -details link show can0
+EL05 是智能关节模组：电机内部完成电流环/位置环，主控通过 CAN 下发 q/dq/tau/kp/kd 运控帧。
+**具体字节布局以厂商手册和 `hardware/motor/el05_socketcan.cpp` 为准**；这里讲运行时用到的帧类型和语义。
 
-# 2. 检查终端电阻（CAN 总线两端各 120Ω）
-# 用万用表测量 CAN_H 和 CAN_L 之间电阻应该是 60Ω
+### 运行时用到的操作
 
-# 3. 检查线缆质量（必须双绞屏蔽线）
+| 操作 | 作用 | 代码入口 |
+|------|------|----------|
+| `sendMotion` | 下发 q/dq/tau/kp/kd 运控帧 | `El05SocketCan::sendMotion` |
+| `sendEnable` / `sendStop` | 使能 / 停止电机 | `sendEnable` / `sendStop` |
+| `sendMotionMode` | 切换到运控模式 | `sendMotionMode` |
+| `sendReadParam` | 读取参数（位置、速度、run_mode 等） | `sendReadParam` |
+| `sendWriteParamUint32` | 写参数（如 0x7028 canTimeout） | `sendWriteParamUint32` |
+| `sendReadFaultStatus` | 读取 `faultSta` | `sendReadFaultStatus` |
+| `drain` | 非阻塞读取并解析反馈 | `El05SocketCan::drain` |
 
-# 4. 降低波特率测试
-sudo ip link set can0 down
-sudo ip link set can0 type can bitrate 500000
-sudo ip link set can0 up
+### 常用参数索引
+
+| 参数 | 索引 | 用途 |
+|------|------|------|
+| `run_mode` | `0x7005` | 自检：0 表示运控模式 |
+| `mechPos` | `0x7019` | 反馈补扫：机械位置 |
+| `mechVel` | `0x701B` | 反馈补扫：机械速度 |
+| `canTimeout` | `0x7028` | 电机侧 CAN watchdog（RAM 写入，单位 50 µs） |
+| `faultSta` | `0x3022` | 故障状态 |
+
+### 反馈类型
+
+- **type-2 状态帧**：位置、速度、力矩、温度、故障位、模式位；
+- **type-17 参数回复**：读取 `mechPos` / `mechVel` 等参数时返回；
+- 反馈补扫会把 type-17 也算作有效反馈，但**不会**刷新 type-2 的力矩/温度/故障时间戳。
+
+### 单位与减速比
+
+`deploy/configs/opendoge_deploy.conf` 里每个关节都有：
+
+```ini
+joint.FL_calf_joint.direction=1
+joint.FL_calf_joint.offset=1.6000
+joint.FL_calf_joint.reduction=1.5
+joint.FL_calf_joint.lower=-2.68
+joint.FL_calf_joint.upper=-1.04
+joint.FL_calf_joint.max_position_step=0.015
 ```
 
-### Q3：电机反馈全 0
+- `direction` / `offset`：电机方向与零位；
+- `reduction`：电机到关节的减速比（hip/thigh=1.0，calf=1.5）；
+- `lower` / `upper`：关节限位；
+- `max_position_step`：200 Hz 下的目标斜坡（0.015 rad/tick ≈ 3 rad/s）。
 
-**症状**：CAN 命令发出但电机不响应
+<Callout title="改 direction/offset 后必须重新验证" type="warn">
+  先单电机、再单腿、最后整机。符号或零位错了，策略会在实机上往错误方向使劲，
+  这类错误在仿真里不一定能复现。
+</Callout>
 
-**排查**：
+---
 
-1. 检查电机供电（22.2V ± 10%）
-2. 检查电机 ID 配置（用配置工具确认）
-3. 检查 CAN_H / CAN_L 是否接反
-4. 单独测试一台电机（断开其他电机看是否能通信）
+## 3.2.5 IMU：USB 虚拟串口 + 状态文件
 
-### Q4：IMU 数据全是 0
+DM-IMU-L1 通过 **USB 虚拟串口**连接，**不是 CAN**。
 
-**症状**：DM-IMU-L1 串口读不到数据
+| 参数 | 值 |
+|------|-----|
+| 设备 | `/dev/ttyACM0`（以实际枚举为准） |
+| 波特率 | 921600 |
+| 数据位 / 停止位 / 校验 | 8 / 1 / none |
+| 输出 | `/tmp/opendoge_imu.state` |
 
-**排查**：
-
-```bash
-# 1. 检查串口设备
-ls -la /dev/ttyUSB*
-# 应该有 /dev/ttyUSB0
-
-# 2. 检查串口权限
-sudo chmod 666 /dev/ttyUSB0
-
-# 3. 用 minicom 测试
-sudo apt install minicom
-minicom -b 115200 -D /dev/ttyUSB0
-# 应该看到 IMU 数据流
-
-# 4. 检查 USB 驱动
-lsusb
-```
-
-### Q5：vCAN 收不到数据
-
-**症状**：写入 vcan0 但读不到
-
-**排查**：
+### 启动 bridge
 
 ```bash
-# 1. 确认 vcan0 已创建
-ip link show vcan0
-
-# 2. 在两个终端分别跑
-# 终端 A
-candump vcan0
-
-# 终端 B
-cansend vcan0 123#DEADBEEF
-# 终端 A 应该看到数据
-
-# 3. 重新创建 vcan
-sudo ip link delete vcan0
-sudo ip link add dev vcan0 type vcan
-sudo ip link set vcan0 up
+python3 hardware/imu/dm_imu_bridge.py \
+  --source serial \
+  --device /dev/ttyACM0 \
+  --baud 921600 \
+  --output /tmp/opendoge_imu.state
 ```
+
+### 状态文件字段
+
+```text
+wx=0.006  wy=0.005  wz=0.005
+gx=-0.016 gy=0.024 gz=-0.999
+t=... gyro_t=... quat_t=... seq=...
+```
+
+- `wx/wy/wz`：角速度（rad/s）；
+- `gx/gy/gz`：投影重力方向；
+- `t/gyro_t/quat_t/seq`：时间戳与序号，用于 staleness 检查；
+- 可选 `vx/vy/vz`：只有 bridge 提供时，`lin_vel_source=imu` 才真正可用。
+
+### 为什么要走文件
+
+- **解耦**：IMU 读取/解析失败不会直接阻塞 CAN 控制循环；
+- **可观测**：状态文件可以直接 `cat`，便于排查；
+- **可重放**：录制状态文件即可离线复现；
+- **staleness 可检测**：时间戳停滞会被 `imu_timeout_s` 捕获。
+
+代价是文件 I/O 有少量延迟。`opendoge_deploy` 在每次推理前会重新读取 IMU 文件，尽量拿最新样本。
+
+---
+
+## 3.2.6 手柄命令流
+
+```text
+Xbox 2.4G 手柄
+  → hardware/gamepad/xbox_command_bridge.py
+  → /tmp/opendoge_command.state
+  → opendoge_deploy（200 Hz 轮询）
+```
+
+### 启动 bridge
+
+```bash
+python3 hardware/gamepad/xbox_command_bridge.py \
+  --output /tmp/opendoge_command.state \
+  --require-rb
+```
+
+`--require-rb` 要求按住 RB 才输出 `active=true`，避免上电后直接进入主动运动。
+
+### 命令文件字段
+
+```text
+vx=0.0
+vy=0.0
+yaw_rate=0.0
+active=false
+estop=false
+clear_fault=false
+low_gain_mode=false
+```
+
+| 字段 | 含义 |
+|------|------|
+| `vx` / `vy` | 机体坐标系前后 / 左右速度（m/s） |
+| `yaw_rate` | 偏航角速度（rad/s） |
+| `active` | 是否允许进入主动控制 |
+| `estop` | 急停，置 true 后进入 `DampingFault` |
+| `clear_fault` | 请求清故障 |
+| `low_gain_mode` | 低增益站立测试 |
+
+### 默认按键（Zikway HID 手柄）
+
+| 输入 | 功能 |
+|------|------|
+| 左摇杆 | vx / vy |
+| 右摇杆 X | yaw_rate |
+| A | 激活 + 位置控制 |
+| B | 停用，回阻尼 |
+| X | RL 推理 |
+| Y | 位置控制 |
+| START（LB） | 切换使能 |
+| BACK（RB） | 切换 low_gain |
+| 急停 | 实机锁存键（无独立按键时用终端 `Ctrl+C`） |
+
+不同手柄的轴/键编号不同，可用 `jstest /dev/input/js0` 确认，再通过 bridge 参数覆盖。
+
+<Callout title="手柄没有 /dev/input/js*" type="info">
+  部分 2.4G dongle 不会被内核 `xpad` 识别，只会出现 `hidraw*`。实机上通过 `xboxdrv` 创建虚拟手柄；
+  详见 `OpenDoge_deploy/docs/调试与上机操作手册.md`。
+</Callout>
+
+---
+
+## 3.2.7 常见问题
+
+| 问题 | 排查 |
+|------|------|
+| `can0` 起不来 | `sudo systemctl status opendoge-can`；CHIWU 重新插拔/复位；`journalctl -k` 看 USB 枚举 |
+| `verify` 提示 vcan | 停掉旧的 vcan 服务，拔掉 USB-CAN 后重启 `opendoge-can` |
+| bitrate 不是 1 Mbps | `ip -details link show can0`；重新执行 setup 或 systemd 服务 |
+| 电机反馈全 0 | 检查电机供电、CAN_H/L、电机 ID、使能流程；先单电机测试 |
+| 反馈时有时无 | 检查 120Ω 终端电阻、线束、USB 供电；`feedback_retry_hz` 会补扫 |
+| IMU 打不开 | 加入 `dialout` 组并重新登录；确认 `/dev/ttyACM*` 和 921600 |
+| IMU 时间戳停滞 | 检查 `opendoge-imu.service`；`imu_timeout_s` / `imu_stale_action` |
+| 手柄没反应 | 确认 `/dev/input/js*`；必要时用 `xboxdrv`；先改用命令文件注入 |
 
 ---
 
 ## 本章小结
 
-这一章我们深入了通信层：
+1. **CHIWU 4×CAN**——can0–can3、经典 CAN 1 Mbps、每条腿一路；
+2. **EL05 运控帧**——q/dq/tau/kp/kd，配合使能、停止、参数读写和反馈补扫；
+3. **IMU 走 USB 虚拟串口**——921600，bridge 写状态文件，带时间戳与 staleness；
+4. **手柄命令走文件**——`/tmp/opendoge_command.state`，字段包含 active/estop/low_gain；
+5. **ROS 不在通信链里**——ROS 1 只用于描述包可视化。
 
-1. **SocketCAN 配置**——4 路 CAN 接口、1 Mbps 波特率、模块加载
-2. **虚拟 CAN**——dry-run 模式、单元测试
-3. **EL05 电机协议**——CAN 帧格式、单位换算、C++ 完整实现
-4. **12 个电机管理**——拓扑映射、批量操作
-5. **IMU 串口协议**——DM-IMU-L1 数据帧、Python/C++ 解析
-6. **命令流设计**——手柄/键盘 → 文件 → 控制循环的解耦
-7. **5 个常见问题排查**——启动失败、丢帧、零反馈、数据全 0、vCAN 故障
-
-下一章 [3.3 ROS2 集成](/docs/03-software/ros-integration) 我们会进入 ROS2 部分——OpenDoge 是怎么用 ROS2 做可视化、调试、工具链的。
+下一章 [OpenDoge_deploy 源码精读](/docs/03-software/firmware-source) 会把状态机、观测、目标和主循环串起来。

@@ -3,6 +3,14 @@ title: 传感器系统
 description: IMU、编码器、视觉、力传感——OpenDoge 怎么"感知"世界
 ---
 
+import {
+  ElevationMap,
+  ImuMounting,
+  ImuPrinciple,
+  TfTree,
+  VisionPipeline,
+} from '@/components/docs/edu-diagrams';
+
 # 传感器系统 📡
 
 ## 这一章在干嘛
@@ -13,7 +21,7 @@ description: IMU、编码器、视觉、力传感——OpenDoge 怎么"感知"�
 
 1. **理解各类传感器的作用**——IMU、编码器、视觉、力传感各自解决什么问题
 2. **掌握 IMU 数据解析**——加速度、角速度、姿态融合
-3. **会用 ROS2 工具可视化**——TF 树、传感器数据流
+3. **会用 ROS 1 工具可视化（可选）**——TF 树、传感器数据流；部署本身不依赖 ROS
 4. **能调通传感器到控制器的数据流**——从采集到控制的全链路
 
 ---
@@ -26,17 +34,17 @@ description: IMU、编码器、视觉、力传感——OpenDoge 怎么"感知"�
 |---------|----------|------------------|------|
 | 内耳前庭 | IMU（惯性测量单元）| DM-IMU-L1 | 姿态、角速度、加速度 |
 | 本体感觉 | 关节编码器 | EL05 内置多圈绝对值编码器 | 关节角度、关节角速度 |
-| 眼睛（基础）| 单目/RGB-D 相机 | 可选 D435i | 视觉感知、避障 |
-| 眼睛（高级）| 深度相机 + 视觉算法 | 可选 D435i + 高程图 | 地形感知 |
-| 皮肤触觉 | 足底力传感器 | 可选（V1.0 未集成）| 触地检测、ZMP 计算 |
-| 听觉 | 麦克风 | OpenDoge 未集成 | 人机交互 |
-| 触觉（手）| 力矩传感器 | EL05 内置扭矩传感器 | 力控、WBC |
+| 眼睛（基础）| 单目/RGB-D 相机 | 尚未集成（路线图 Phase 3）| 视觉感知、避障 |
+| 眼睛（高级）| 深度相机 + 视觉算法 | 尚未集成 | 地形感知 |
+| 皮肤触觉 | 足底力传感器 | 尚未集成 | 触地检测、ZMP 计算 |
+| 听觉 | 麦克风 | 未集成 | 人机交互 |
+| 触觉（手）| 力矩传感器 | EL05 内置扭矩反馈 | 力控、WBC |
 
-**OpenDoge V1.0 的"最小感官集"**：
+**OpenDoge V1.1 的"最小感官集"**：
 
-- **必须有**：IMU + 12 个关节编码器（电机内置）
-- **强烈推荐**：深度相机（用于复杂地形）
-- **可选**：足底力传感器（V1.0 未集成，预留接口）
+- **必须有**：DM-IMU-L1 + 12 个关节编码器（EL05 内置）
+- **当前没有**：视觉、足底力传感器、真实线速度估计
+- **路线图**：粗糙地形、楼梯、视觉/状态估计在 Phase 3 才进入计划
 
 ---
 
@@ -46,19 +54,7 @@ IMU 是四足机器人**最核心**的传感器——没有它，控制器根本
 
 ### IMU 工作原理
 
-```
-                  ┌─────────────────┐
-                  │     IMU          │
-                  │                  │
-   加速度计 ──▶ │  ax ay az (m/s²)  │ ──▶ 三轴加速度
-                  │                  │
-   陀螺仪 ──▶  │  gx gy gz (rad/s)│ ──▶ 三轴角速度
-                  │                  │
-   可选磁力计 ─▶│  mx my mz (μT)    │ ──▶ 三轴磁场强度
-                  │                  │
-   姿态融合 ──▶│  roll pitch yaw   │ ──▶ 姿态角（滤波后）
-                  └─────────────────┘
-```
+<ImuPrinciple />
 
 **关键事实**：
 
@@ -77,8 +73,8 @@ IMU 是四足机器人**最核心**的传感器——没有它，控制器根本
 | 自由度 | 6 轴（加速度计 + 陀螺仪）|
 | 量程 | 加速度 ±16g，角速度 ±2000°/s |
 | 精度 | 加速度 0.004g，角速度 0.02°/s |
-| 输出频率 | 最高 1000 Hz（OpenDoge 用 500 Hz）|
-| 接口 | USB-TTL 串口 115200 bps |
+| 输出频率 | 最高 1000 Hz（部署侧按 bridge 配置）|
+| 接口 | USB 虚拟串口，921600 bps |
 | 协议 | 自定义二进制协议 |
 | 工作电压 | 5V（USB 供电）|
 | 尺寸 | 30 × 30 × 5 mm |
@@ -89,16 +85,7 @@ IMU 是四足机器人**最核心**的传感器——没有它，控制器根本
 
 **关键原则**：IMU 尽量安装在 base_link 的**几何中心**，并且**坐标系对齐**。
 
-```
-              ┌─────────────────┐
-              │  base_link       │
-              │                  │
-              │       ● IMU      │ ← 安装在几何中心
-              │       │          │
-              │       │ 朝向对齐 │
-              │       ▼          │
-              └─────────────────┘
-```
+<ImuMounting />
 
 **对齐方式**：
 
@@ -114,7 +101,7 @@ IMU 是四足机器人**最核心**的传感器——没有它，控制器根本
 
 ### IMU 数据解析（Python 示例）
 
-OpenDoge_firmware 提供了 IMU 桥接守护进程 `dm_imu_bridge.py`：
+`OpenDoge_deploy` 提供了 IMU 桥接守护进程 `hardware/imu/dm_imu_bridge.py`：
 
 ```python
 import serial
@@ -123,7 +110,7 @@ import time
 import numpy as np
 
 class DMIMUBridge:
-    def __init__(self, port='/dev/ttyUSB0', baud=115200):
+    def __init__(self, port='/dev/ttyACM0', baud=921600):
         self.ser = serial.Serial(port, baud, timeout=0.01)
         # DM-IMU-L1 的数据帧格式（参考 datasheet）
         self.frame_header = b'\xAA\x55'
@@ -212,7 +199,7 @@ def complementary_filter(acc, gyro, angle, dt, alpha=0.98):
 | 精度 | 14-16 bit（16384-65536 counts/turn）|
 | 多圈范围 | 8-16 圈 |
 | 接口 | 通过 CAN 总线反馈 |
-| 采样率 | 1000 Hz（与电机控制同频）|
+| 采样率 | 以 bridge 配置为准（EL05 CAN 反馈）|
 
 **关键优势**：多圈绝对值编码器**不用每次上电找零**——电机通电立即知道自己的绝对位置。
 
@@ -247,7 +234,7 @@ JointState parse_joint_state(uint16_t motor_id,
 
 ## 2.4.4 视觉感知（可选）
 
-OpenDoge V1.0 不强制要求视觉传感器，但**强烈推荐**——复杂地形（楼梯、斜坡）必须有视觉。
+OpenDoge V1.1 **当前没有集成视觉传感器**，实机策略只依赖本体感知。下面的内容是后续扩展的选型参考；按开发计划，粗糙地形、楼梯、视觉/状态估计属于 Phase 3。
 
 ### 硬件选型
 
@@ -264,64 +251,36 @@ OpenDoge V1.0 不强制要求视觉传感器，但**强烈推荐**——复杂�
 - 价格适中（1500 元）
 - 带 IMU 同步（视觉 + IMU 时间同步）
 - SDK 完善（librealsense2）
-- ROS2 包完善（realsense2_camera）
+- ROS 1 驱动/可视化资料完善（realsense2_camera）
 
 ### 视觉处理流程
 
-```
-        D435i 相机
-           │
-           ▼
-   ┌───────────────┐
-   │  RGB 图像      │ → CNN 检测障碍物
-   │  Depth 图像   │ → 高程图生成
-   │  IMU 数据     │ → 视觉惯性里程计
-   └───────┬───────┘
-           │
-           ▼
-   ┌───────────────┐
-   │  高程图 (H×W) │ → 地形感知
-   │  (40×40 网格) │
-   └───────┬───────┘
-           │
-           ▼
-   ┌───────────────┐
-   │  RL 策略网络   │ → 输出 12 维关节位置
-   └───────────────┘
-```
+<VisionPipeline />
 
 **关键概念：高程图（Elevation Map）**
 
 把相机看到的深度图像投影到机器人前方地面，得到一个"局部地形高度图"：
 
-```
-        高度 (m)
-          ↑
-        1.0 ┌─────┐
-            │ ███ │ ← 这是个台阶
-        0.5 ├─────┤
-            │░░░░░│
-        0.0 └─────┘
-            └─────┘
-            0   5m
-            距离
-```
+<ElevationMap />
 
 把这个高程图作为观测输入给 RL 策略网络，策略就能"看见"前方地形做出避障决策。
 
-**OpenDoge_train 的 observation 维度**：
+**OpenDoge 各任务的观测维度（2026-11）**：
 
+```text
+Flat / Getup / Handstand：48 维本体感知
+Rough：48 + 165 维高度扫描 = 213 维
+Jump：51 维（48 + 3 维跳跃指令）
+Skills：57 维（48 + 3 维跳跃指令 + 4 维技能 one-hot + 2 维相位）
 ```
-总维度 235 = 3(线速度) + 3(角速度) + 3(重力投影) + 3(命令控制)
-            + 12(关节位置) + 12(关节速度) + 12(上次网络输出)
-            + 187(地形高度观测, 187 = 11×17 网格)
-```
+
+当前实机部署只支持 **48 维**策略；视觉和高程图还没有接入部署运行时。
 
 ---
 
-## 2.4.5 力传感器（V2.0 规划）
+## 2.4.5 力传感器（尚未集成）
 
-OpenDoge V1.0 没有集成足底力传感器，但这是未来 V2.0 的方向。
+OpenDoge V1.1 没有集成足底力传感器。当前足端接触只能靠电机反馈和运动学间接判断；独立足底力传感属于后续扩展方向。
 
 ### 为什么需要足底力传感器
 
@@ -339,7 +298,7 @@ OpenDoge V1.0 没有集成足底力传感器，但这是未来 V2.0 的方向。
 | **电容式** | 压力改变电容 | 灵敏度高 | 易受干扰 |
 | **光纤式** | 形变改变光强 | 抗电磁干扰 | 贵、需要解调器 |
 
-OpenDoge V2.0 可能选**应变片式**——成本低、技术成熟。
+如果后续集成，**应变片式**是成本较低、技术成熟的选择。
 
 ### 力矩传感器替代方案
 
@@ -355,134 +314,97 @@ F_foot = τ_external / r_arm
 
 ---
 
-## 2.4.6 ROS2 集成与可视化
+## 2.4.6 ROS 1 可视化（可选）
 
-OpenDoge 用 ROS2 做传感器数据可视化和工具链支持。
+OpenDoge 的实机部署**不依赖 ROS**：`opendoge_deploy` 直接读 CAN、IMU 串口和命令文件。
+`OpenDoge_description` 仍是一个 ROS 1（catkin）描述包，只用于 RViz/Gazebo 可视化。
 
-### ROS2 launch 启动
+### ROS 1 launch 启动
 
 ```bash
-cd ~/workspace/OpenDoge_description
-source /opt/ros/humble/setup.bash
-ros2 launch launch/display.launch
+cd ~/workspace/OpenDoge_description/URDF
+source /opt/ros/noetic/setup.bash
+roslaunch Opendoge display.launch
 ```
 
 启动后会看到：
 
 - **RViz 窗口**——显示 OpenDoge 的 3D 模型
 - **TF 树**——12 个关节的层级关系
-- **传感器数据**——IMU 实时显示
+- **关节状态**——由 `joint_state_publisher` 发布
 
 ### TF 树
 
-```
-            base_link
-                │
-       ┌────────┼────────┬────────┐
-       │        │        │        │
-       ▼        ▼        ▼        ▼
-    FL_hip   FR_hip   RL_hip   RR_hip
-       │        │        │        │
-       ▼        ▼        ▼        ▼
-   FL_thigh  FR_thigh RL_thigh RR_thigh
-       │        │        │        │
-       ▼        ▼        ▼        ▼
-   FL_calf   FR_calf  RL_calf  RR_calf
-       │        │        │        │
-       ▼        ▼        ▼        ▼
-   FL_foot   FR_foot  RL_foot  RR_foot
-```
+<TfTree />
 
-### 常用 ROS2 命令
+### 常用 ROS 1 命令
 
 ```bash
 # 查看所有 topic
-ros2 topic list
-
-# 查看 IMU 数据
-ros2 topic echo /imu/data
+rostopic list
 
 # 查看关节状态
-ros2 topic echo /joint_states
+rostopic echo /joint_states
 
 # 查看 TF 树
-ros2 run tf2_tools view_frames
+rosrun tf view_frames
 
-# 录制数据
-ros2 bag record -a
-
-# 回放数据
-ros2 bag play <bag_file>
+# 录制 / 回放（仅可视化调试）
+rosbag record -a
+rosbag play <bag_file>
 ```
+
+实机运行时，IMU 和命令通过 `dm_imu_bridge.py` / `xbox_command_bridge.py` 写入文件，
+`opendoge_deploy` 直接读取这些文件，不经过 ROS topic。
 
 ---
 
 ## 2.4.7 传感器时间同步
 
-**关键问题**：IMU 500 Hz、相机 30 Hz、电机反馈 1000 Hz——三种传感器的数据频率完全不同。**如何保证控制算法看到的是同一时刻的数据？**
+**关键问题**：IMU bridge、CAN 关节反馈、手柄命令的更新频率和延迟都不同。**如何保证 48 维观测里的数据尽量来自同一时刻？**
 
 ### 解决方案
 
-#### 方案 1：硬件同步（推荐）
+#### 方案 1：硬件/驱动层时间戳（推荐）
 
-**D435i 自带硬件同步引脚**——可以触发 IMU 和相机同时采样：
+IMU bridge 在状态文件里写入 `t=` / `gyro_t=` / `quat_t=` / `seq=` 等时间戳。
+`opendoge_deploy` 用这些信息判断数据是否 stale，而不是只看“文件存在”。
 
-```python
-# 同步设置
-config = rs.config()
-config.enable_device('device_serial')
-config.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 30)
-config.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
-config.enable_stream(rs.stream.inertial)  # 启用 IMU
-```
+#### 方案 2：软件时间戳对齐（ROS 可选）
 
-#### 方案 2：软件时间戳对齐
-
-ROS2 自带 `message_filters` 包做时间戳对齐：
+如果做 ROS 1 可视化/记录，可以用 `message_filters` 做近似时间同步：
 
 ```python
-from message_filters import ApproximateTimeSynchronizer, Subscriber
+import message_filters
 
-imu_sub = Subscriber('/imu/data', Imu)
-cam_sub = Subscriber('/camera/depth/image_rect_raw', Image)
+imu_sub = message_filters.Subscriber('/imu/data', Imu)
+joint_sub = message_filters.Subscriber('/joint_states', JointState)
 
-ats = ApproximateTimeSynchronizer(
-    [imu_sub, cam_sub],
+ats = message_filters.ApproximateTimeSynchronizer(
+    [imu_sub, joint_sub],
     queue_size=10,
-    slop=0.1  # 100ms 时间容差
+    slop=0.05,
 )
 ats.registerCallback(callback)
 ```
 
-#### 方案 3：控制频率优先
+#### 方案 3：控制频率与 staleness 检查
 
-**OpenDoge 的默认做法**：
+**当前部署的做法**：
 
-- 控制循环固定 1000 Hz（PD 控制频率）
-- 每个控制周期开始时读取最新的 IMU 数据
-- 每 10 个控制周期（100 Hz）跑一次策略网络
-- 相机数据按"最新可用"原则取用
+- 策略 100 Hz 推理，目标/CAN 200 Hz；
+- 推理前重新 drain CAN 并读取最新 IMU，减少观测年龄；
+- `state_timeout_s`、`feedback_hold_max_s`、`imu_timeout_s` 控制反馈超时与降级；
+- 线速度没有真实估计，用 `lin_vel_source=zero / command / imu` 近似。
 
-```python
-def control_loop():
-    while True:
-        # 1. 读取传感器数据（最新可用）
-        imu_data = imu.read_latest()
-        joint_states = motor.read_all()
-
-        # 2. 控制频率分频
-        if cycle_count % 10 == 0:
-            # 100 Hz：跑策略
-            action = policy_network.run(imu_data, joint_states)
-
-        # 3. PD 控制（每个 cycle 都跑）
-        target_pos = action + default_pos
-        for i in range(12):
-            motor.set_position(i, target_pos[i], kp=12, kd=0.5)
-
-        cycle_count += 1
-        time.sleep(0.001)  # 1ms = 1000Hz
+```text
+100 Hz: 读 IMU + 关节反馈 → 48 维观测 → ONNX → 12 维动作
+200 Hz: 目标 = 默认姿态 + 0.25 × 动作 → 限幅/斜坡 → CAN 运控帧
 ```
+
+<Callout title="当前没有视觉时间同步问题" type="info">
+  V1.1 还没有接入相机，所以不存在相机-IMU 硬件同步。等视觉进入路线图后，再考虑硬件触发和 ROS 时间戳对齐。
+</Callout>
 
 ---
 
@@ -509,7 +431,7 @@ def control_loop():
 2. 重新执行找零动作
 3. 检查编码器线缆
 
-### Q3：相机深度图噪声大
+### Q3：相机深度图噪声大（未来接入视觉时）
 
 **症状**：D435i 深度图有大量随机噪声
 
@@ -522,12 +444,12 @@ def control_loop():
 
 ### Q4：传感器数据频率不够
 
-**症状**：IMU 实际输出 < 500 Hz
+**症状**：IMU 输出频率明显低于配置
 
 **排查步骤**：
 
-1. 检查串口波特率（115200 是否够）
-2. 检查 USB 带宽
+1. 检查串口波特率（V1.1 使用 921600）
+2. 检查 USB 带宽与线缆
 3. 减小数据帧长度（只发关键字段）
 4. 升级到 USB 3.0
 
@@ -541,16 +463,16 @@ def control_loop():
 2. 在配置文件中设置 IMU 旋转矩阵
 3. 重新做 IMU 标定（用转台）
 
-### Q6：相机 IMU 不同步
+### Q6：IMU 状态文件时间戳停滞
 
-**症状**：视觉数据和 IMU 时间戳不一致
+**症状**：`/tmp/opendoge_imu.state` 一直在，但 `t=` / `seq=` 不更新
 
 **排查步骤**：
 
-1. 检查硬件同步线连接
-2. 检查 ROS2 时间戳对齐配置
-3. 用 `message_filters` 做软件同步
-4. 校准相机-IMU 外参
+1. 检查 `opendoge-imu.service` 是否在运行
+2. 检查 IMU 设备名（`/dev/ttyACM*`）和波特率 921600
+3. 检查 `imu_timeout_s` 与 `imu_stale_action` 配置
+4. 重启 bridge 后再启动 deploy
 
 ### Q7：电机反馈和 IMU 不一致
 
@@ -568,13 +490,13 @@ def control_loop():
 
 这一章我们深入了传感器系统：
 
-1. **四足机器人需要的感官集**——IMU + 编码器（必须）+ 视觉（推荐）+ 力传感（V2.0）
-2. **DM-IMU-L1 详解**——6 轴、500 Hz、USB-TTL 串口
+1. **四足机器人需要的感官集**——IMU + 编码器（必须）；视觉和力传感当前未集成
+2. **DM-IMU-L1 详解**——6 轴、USB 虚拟串口 921600
 3. **关节编码器**——多圈绝对值、不用上电找零
-4. **视觉感知**——D435i、高程图、CNN 检测
-5. **力传感器**——V2.0 规划、可用电机扭矩估算代替
-6. **ROS2 集成**——launch、TF 树、topic
-7. **时间同步**——硬件同步 vs 软件同步 vs 控制频率优先
-8. **7 个常见问题排查**——跳变 / 漂移 / 噪声 / 频率 / 对齐 / 同步 / 不一致
+4. **视觉感知**——尚未集成，D435i + 高程图作为后续扩展参考
+5. **力传感器**——尚未集成，可用电机扭矩反馈估算
+6. **ROS 1 可视化（可选）**——launch、TF 树；部署不依赖 ROS
+7. **时间同步**——IMU 时间戳、反馈 staleness、100/200 Hz 控制链
+8. **7 个常见问题排查**——跳变 / 漂移 / 噪声 / 频率 / 对齐 / 停滞 / 不一致
 
-**硬件篇（第二章）到这里全部写完**。下一章 [3.1 软件架构](/docs/03-software/architecture) 我们会进入 Layer 3——软件层，从 OpenDoge_firmware 的 C++ 主控程序开始讲。
+**硬件篇（第二章）到这里全部写完**。下一章 [3.1 软件架构](/docs/03-software/architecture) 我们会进入软件层，从 `opendoge_deploy` 的 C++ 运行时开始讲。

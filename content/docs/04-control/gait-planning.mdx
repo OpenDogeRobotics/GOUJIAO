@@ -3,6 +3,8 @@ title: 步态规划
 description: trot/walk/bound/pace 四种步态、相位差、触地序列、足端轨迹生成
 ---
 
+import { FootTrajectory, GaitTimeline } from '@/components/docs/edu-diagrams';
+
 # 步态规划 🚶
 
 ## 这一章在干嘛
@@ -49,13 +51,7 @@ description: trot/walk/bound/pace 四种步态、相位差、触地序列、足�
 
 **步态示意**（横轴=时间，每条横线代表一条腿的着地状态）：
 
-```
-时间 →
-FL: ████████████
-FR: ───████████
-RL: ────────████
-RR: ████──────
-```
+<GaitTimeline name="walk" />
 
 **应用场景**：低速精细移动、需要稳定性（如穿越不平整地形）
 
@@ -76,13 +72,7 @@ RR: ████──────
 
 **步态示意**：
 
-```
-时间 →
-FL: ████████────
-FR: ────████████
-RL: ────████████
-RR: ████████────
-```
+<GaitTimeline name="trot" />
 
 **应用场景**：标准中速行走（OpenDoge 默认）
 
@@ -103,13 +93,7 @@ RR: ████████────
 
 **步态示意**：
 
-```
-时间 →
-FL: ████████────
-FR: ────████████
-RL: ████████────
-RR: ────████████
-```
+<GaitTimeline name="pace" />
 
 **应用场景**：长腿动物的常见步态（骆驼、长颈鹿），适合高速直线运动
 
@@ -130,13 +114,7 @@ RR: ────████████
 
 **步态示意**：
 
-```
-时间 →
-FL: ████████────
-FR: ████████────
-RL: ────████████
-RR: ────████████
-```
+<GaitTimeline name="bound" />
 
 **应用场景**：高速运动、需要跨越障碍
 
@@ -264,11 +242,11 @@ for step in range(1000):
 **公式**：
 
 $$
-x(t) = x_0 + (x_f - x_0) \cdot \frac{'{'}t{'}'}{'{'}T_s{'}'} - \frac{'{'}T_s{'}'}{'{'}2\pi{'}'} \sin\left(\frac{'{'}2\pi t{'}'}{'{'}T_s{'}'}\right)
+x(t) = x_0 + (x_f - x_0) \cdot \frac{t}{T_s} - \frac{T_s}{2\pi} \sin\left(\frac{2\pi t}{T_s}\right)
 $$
 
 $$
-z(t) = z_0 + (z_f - z_0) \cdot \frac{'{'}t{'}'}{'{'}T_s{'}'} - \frac{'{'}h{'}'}{'{'}2\pi{'}'} \sin\left(\frac{'{'}2\pi t{'}'}{'{'}T_s{'}'}\right)
+z(t) = z_0 + (z_f - z_0) \cdot \frac{t}{T_s} - \frac{h}{2\pi} \sin\left(\frac{2\pi t}{T_s}\right)
 $$
 
 其中 $T_s$ 是摆动时间，$h$ 是抬腿高度。
@@ -285,7 +263,7 @@ $$
 
 **特点**：用 4 段三次多项式拼接
 
-**应用**：OpenDoge V1.0 默认用这个
+**应用**：OpenDoge V1.1 默认用这个
 
 **分段**：
 - 0% - 30%：抬腿
@@ -301,10 +279,10 @@ x(t) = x_0 + v \cdot t
 $$
 
 $$
-z(t) = \begin{'{'}cases{'}'}
-z_0 + h \cdot (4t/T_s)(1 - t/T_s) & \text{'{'}抬腿段{'}'} \\
-z_0 & \text{'{'}着地段{'}'}
-\end{'{'}cases{'}'}
+z(t) = \begin{cases}
+z_0 + h \cdot (4t/T_s)(1 - t/T_s) & \text{抬腿段} \\
+z_0 & \text{着地段}
+\end{cases}
 $$
 
 ### 足端轨迹 Python 实现
@@ -347,15 +325,7 @@ def foot_trajectory_swing(phase, start_pos, end_pos, height=0.05):
 
 **可视化**（摆动轨迹）：
 
-```
-       ↑
-       │     ╱‾‾‾╲
-  抬腿高度  │   ╱     ╲
-       │  ╱         ╲
-       │╱             ╲
-   ────┘                 ╲────
-   起点                 终点
-```
+<FootTrajectory />
 
 ### 完整步态轨迹生成
 
@@ -436,14 +406,14 @@ class FootTrajectoryGenerator:
 ### Raibert 公式
 
 $$
-p_{'{'}foot,desired{'}'} = \frac{'{'}T_{'{'}swing{'}'}{'}'}{'{'}2{'}'} \cdot v_{'{'}base{'}'} + k_p \cdot (v_{'{'}base{'}'} - v_{'{'}base,measured{'}'})
+p_{foot,desired} = \frac{T_{swing}}{2} \cdot v_{base} + k_p \cdot (v_{base} - v_{base,measured})
 $$
 
 其中：
 
-- $T_{'{'}swing{'}'}$：摆动相时间
-- $v_{'{'}base{'}'}$：期望机体速度
-- $v_{'{'}base,measured{'}'}$：实际机体速度
+- $T_{swing}$：摆动相时间
+- $v_{base}$：期望机体速度
+- $v_{base,measured}$：实际机体速度
 - $k_p$：反馈增益（典型值 0.02-0.05）
 
 **简化版**（只用前馈）：
@@ -633,9 +603,9 @@ for gait_type in ['walk', 'trot', 'pace', 'bound']:
 
 ## 4.2.9 OpenDoge 的步态实践
 
-**OpenDoge V1.0 的步态**：
+**OpenDoge V1.1 的步态**：
 
-- **训练时**——HIMLoco 训练栈会自己学出步态
+- **训练时**——mjlab + RSL-RL 训练栈会自己学出步态
 - **部署时**——ONNX 策略已经学好了步态
 - **运行时**——不需要显式步态规划器
 
@@ -648,8 +618,8 @@ for gait_type in ['walk', 'trot', 'pace', 'bound']:
 ### OpenDoge_train 里的步态定义
 
 ```python
-# legged_gym/envs/opendoge/opendoge_config.py
-class OpendogeCfg(LeggedRobotCfg):
+# OpenDoge_train/src/tasks/robots/opendoge/velocity.py
+class OpendogeCfg:
     class gait:
         # 步态类型
         gait_mode = "trot"  # walk / trot / pace / bound
@@ -670,7 +640,7 @@ class OpendogeCfg(LeggedRobotCfg):
 
 ### OpenDoge_deploy 里的步态（如果有）
 
-V1.0 没有显式步态规划器。如果你想加：
+V1.1 没有显式步态规划器。如果你想加：
 
 ```python
 # 创建一个 gait_planner.py 模块
@@ -716,7 +686,7 @@ class GaitPlanner:
 | 实时性 | 高 | 中（推理 5-10ms）|
 | 部署难度 | 低 | 中（需要 ONNX 推理）|
 
-**OpenDoge V1.0 推荐**：
+**OpenDoge V1.1 的学习建议**：
 
 - **学习路径**——先学步态规划（理解原理），再学 RL（理解训练）
 - **实际项目**——优先用 RL 训练，步态规划作为回退方案
@@ -799,7 +769,7 @@ class GaitTransition:
 # 约束：接触力约束、摩擦锥、关节限位
 
 # 这种方法比 Raibert 启发式效果好 30-50%
-# 但实现复杂，OpenDoge V1.0 暂不涉及
+# 但实现复杂，当前 V1.1 主线暂不涉及
 ```
 
 ---

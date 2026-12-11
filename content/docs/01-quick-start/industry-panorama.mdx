@@ -1,167 +1,276 @@
 ---
 title: 行业全景
-description: 为什么是四足机器人，为什么是 OpenDoge，这个赛道在发生什么
+description: 四足机器人行业格局、主流开源方案与教育级平台定位
 ---
+
+import TechStack from '@/components/docs/tech-stack';
 
 # 行业全景 🌍
 
 ## 写在前面
 
-这一章不教你写一行代码，也不要求你安装任何软件。它的任务只有一个：**在你动手做 OpenDoge 之前，先把"四足机器人"这五个字放在一张大地图里，看清楚它从哪里来、现在长什么样、你要走的方向在哪**。
+这一章不教你写代码，也不要求安装任何软件。它要解决三个问题：
 
-如果你只想"赶紧让狗子跑起来"，可以直接跳到 [1.2 知识地图](/docs/01-quick-start/knowledge-map) 或 [1.4 项目选型](/docs/01-quick-start/project-selection)。但我们强烈建议你花 30 分钟读完这一章——后面 80% 的踩坑，其实都源于对这一章里某个细节的认知没到位。
+1. **行业走到哪一步了**：四足机器人为什么从实验室走向了巡检、救援和教育场景？
+2. **已经有哪些成熟方案**：MIT Mini Cheetah、ODRI、ANYmal、Spot、Unitree、Pupper……它们各自是什么定位？
+3. **本教程选择的平台适合谁**：它强在哪里、弱在哪里，什么情况下应该选别的方案？
+
+如果你现在只想赶紧把仿真跑起来，可以跳到 [1.2 知识地图](/docs/01-quick-start/knowledge-map) 或 [项目选型](/docs/01-quick-start/project-selection)。但花 30 分钟读完这一章，后面很多选型和预期问题会少很多。
 
 ---
 
-## 1.1 四足机器人这十年到底发生了什么
+## 1.1 四足机器人这十年
 
-如果把时间拉回 2016 年前后，"做一只四足机器人"还基本是 MIT、ETH、波士顿动力这些顶尖实验室的特权。一台带力控的 Mini Cheetah 复刻版，光物料就要十几万人民币，调试全靠 PhD 学生硬扛。今天不一样了——宇树 GO1 把整机打到一万出头，达妙 EL05 单电机不到四百块，Isaac Gym + MuJoCo 把仿真训练的成本砍到几乎为零，Robotics_Tutorial、RoboParty、LocoWiki、OpenDoge 这一波开源仓库把全栈知识拆成可复制的教学序列。
+把时间拉回 2016 年前后，"做一只四足机器人"还基本是 MIT、ETH、波士顿动力这些顶尖实验室的特权。一台带力控的 Mini Cheetah 复刻版，光物料就要十几万人民币，调试全靠 PhD 学生硬扛。
 
-**一句话总结这段变化**：硬件白菜化、仿真平民化、知识开源化。三件事叠在一起，让"做一只自己的四足机器人"从一个博士课题，变成一个本科生训练营就能跑通的项目——也正是你现在手里这套教程能存在的前提。
+今天的情况完全不同：
 
-> **本教程的 OpenDoge 是什么**：12 自由度（每条腿 hip / thigh / calf 三个关节），EL05/RobStride 关节电机 + DM-IMU-L1 六轴 IMU + USB 转 4 路 CAN 模块的硬件栈，Isaac Gym 训练 + MuJoCo Sim2Sim 验证 + C++ 独立实机部署的软件栈。整个项目 6 个子仓库分工（hardware / description / firmware / train / deploy / origin），可独立 clone。
+- **硬件白菜化**：宇树把整机打到一万出头，达妙 EL05 这类关节电机单只不到四百块。
+- **仿真平民化**：Isaac Gym、IsaacLab、MuJoCo 让大规模并行训练和快速验证不再依赖真机。
+- **知识开源化**：MIT 公开了 Cheetah 的控制软件，ETH 开源了 legged_gym、OCS2，ODRI 连电机和结构图纸都开放。
+
+三件事叠在一起，让"做一只自己的四足机器人"从一个博士课题，变成一个本科生训练营就能跑通的项目。**这也是你现在能在宿舍里复现四足机器人的前提。**
 
 ---
 
 ## 1.2 三个真实的产业故事
 
-与其抽象地讲"四足机器人有前景"，不如直接看三个具体的场景——这些场景决定了 OpenDoge 这套平台被设计成什么样子。
+与其抽象地讲"四足机器人有前景"，不如看三个具体场景。它们决定了四足平台被设计成什么样，也决定了不同方案为什么价格差几十倍。
 
-### 场景一：电力变电站巡检（产业落地最成熟的方向）
+### 场景一：电力变电站巡检
 
-国家电网一个 500kV 变电站大约 200×300 米，巡检员一天走两趟，每趟 4-5 小时，主要任务是看表盘读数、看设备有无异常放电、测温度。一个四足机器人背着可见光 + 红外相机 + 激光雷达，按固定路线走两小时回基站充电，能替代掉一半的人工巡检。
+国家电网一个 500kV 变电站大约 200×300 米，巡检员一天走两趟，每趟 4-5 小时，主要任务是看表盘读数、看设备有无异常放电、测温度。
 
-**为什么必须用四足**：变电站里有台阶、有草地、有碎石子、有电缆沟盖板、有高差 20cm 的设备基础。轮式机器人走不了草地，越障能力也差；履带机器人会压坏草坪和电缆沟；四足是目前唯一能"全能地形通过 + 不破坏环境"的形态。
+一个四足机器人背着可见光 + 红外相机 + 激光雷达，按固定路线走两小时回基站充电，能替代掉一半的人工巡检。
 
-**OpenDoge 在这个场景里扮演的角色**：替代巡检员做重复性的"看 + 记"，把人解放出来去做异常处理和决策。
+**为什么必须是四足**：变电站里有台阶、草地、碎石子、电缆沟盖板、高差 20cm 的设备基础。轮式走不了草地，越障也差；履带会压坏草坪和电缆沟；四足是目前少数能兼顾"全地形通过 + 不破坏环境"的形态。
+
+**这个场景对平台的要求**：防护等级、续航、自主导航、传感器载荷、长期可靠性。任何一项不达标，机器人都无法真正上岗。
 
 ### 场景二：应急救援与灾后勘察
 
-地震、火灾后的建筑结构评估需要在废墟里穿行，可能有楼板、有倾斜的地面、有松软的土地。波士顿动力的 Spot 已经在土耳其地震、日本福岛核事故中实际使用，主要任务是测绘建筑变形、寻找生命迹象、传递物资。
+地震、火灾后的建筑结构评估需要在废墟里穿行，可能有楼板、倾斜地面、松软土地。[波士顿动力的 Spot](https://bostondynamics.com/products/spot/) 这类平台已经在灾后勘察、核设施巡检等场景中投入使用，主要任务是测绘建筑变形、寻找生命迹象、传递物资。
 
-**为什么四足优先于双足**：灾后场景对平衡的容错极低，**四足的静态稳定裕度比双足高一个数量级**——三条腿着地就够站稳，这意味着控制器出错的瞬间不至于直接摔倒。
+**为什么四足优先于双足**：灾后场景对平衡的容错极低。四条腿中三条着地就能站稳，静态稳定裕度比双足高得多；控制器出错的瞬间，不至于直接摔倒。
 
-**OpenDoge 的位置**：灾后环境对硬件可靠性要求极高（粉尘、潮湿、振动），消费级电机很难直接顶上去。但 OpenDoge 的算法栈、控制架构、感知方案，是和 Spot 这类工业级平台完全通用的——学会 OpenDoge，转向 Spot、ANYmal、宇树工业版，认知层面没有 gap。
+**这个场景对平台的要求**：通过性、通信距离、防尘防水、抗跌落、载荷能力。它也是工业级四足价格居高不下的原因——可靠性是用钱和工程堆出来的。
 
-### 场景三：研究平台与教育
+### 场景三：研究与教育
 
-最后一个场景不是产业，但是 OpenDoge 这类项目最直接的生存土壤。
+最后一个场景不是产业，但它是开源四足最重要的生存土壤。
 
-过去几年，腿足机器人领域最关键的算法突破——HIMLoco、legged_gym、IsaacLab、legged_control——全部以"开源研究平台"的形式扩散。MIT 的 Mini Cheetah 硬件开源后，全球至少有 50 个实验室基于它衍生出了自己的研究方向；宇树 G1 把硬件门槛砍到 10 万人民币后，连高中生都开始做人形 RL。
+过去几年，腿足机器人领域最关键的算法突破——legged_gym、HIMLoco、IsaacLab、legged_control——几乎都以"开源研究平台"的形式扩散。MIT 的 Mini Cheetah 公开后，全球大量实验室基于它衍生出自己的研究方向；宇树把整机价格打下来后，连中学生都开始做人形和四足的强化学习。
 
-**OpenDoge 的定位就是"中国版的 Mini Cheetah 教学版"**：硬件栈完整（SolidWorks 出图）、算法栈完整（HIMLoco 训练 + C++ 部署）、知识栈完整（Robotics_Tutorial 配套）。它的目标用户不是"已经会做四足的人"，而是**"想从零开始学会做四足的人"**——也就是你。
+**这个场景对平台的要求**：可复现、可修改、文档完整、成本可控。它不要求机器人跑得最快，但要求每一层都能被学生看懂和改动。
 
 ---
 
-## 1.3 技术栈全景：OpenDoge 的五层结构
+## 1.3 一只四足机器人需要哪五层技术
 
-光知道"四足机器人能干嘛"还不够，关键是要知道**做一只四足机器人需要碰哪几层技术**。OpenDoge 这套开源方案非常贴心地把全栈拆成了五个清晰的分层，每个分层都有自己的开源工具链：
+不管是十万块的工业机，还是三千块的教育套件，一只四足机器人大致都可以拆成五层：
 
-```
-┌─────────────────────────────────────────────┐
-│  Layer 5 · AI 层                              │
-│  强化学习策略 / 模仿学习 / 视觉感知 / 大模型 VLA │
-│  工具：Isaac Gym · MuJoCo · IsaacLab · ROS2   │
-├─────────────────────────────────────────────┤
-│  Layer 4 · 控制层                             │
-│  运动学 / 步态规划 / MPC / WBC / 状态估计       │
-│  工具：OCS2 · Crocoddyl · Pinocchio · TSID    │
-├─────────────────────────────────────────────┤
-│  Layer 3 · 通信层                             │
-│  SocketCAN / USB2CAN / IMU 串口 / 手柄遥控      │
-│  工具：can-utils · pyserial · colcon           │
-├─────────────────────────────────────────────┤
-│  Layer 2 · 固件层                             │
-│  ONNX 推理 / 电机控制协议 / 安全阻尼 / 实时循环  │
-│  工具：ONNX Runtime · libsocketcan · SCHED_FIFO │
-├─────────────────────────────────────────────┤
-│  Layer 1 · 硬件层                             │
-│  机械结构 / 电机 / 驱动器 / 传感器 / 主控板      │
-│  工具：SolidWorks · FreeCAD · 3D 打印 · CNC    │
-└─────────────────────────────────────────────┘
-```
+<TechStack />
 
-**这五层的依赖关系**：硬件层是物理底座；固件层把硬件的 API 抽象成软件可调用的接口；通信层负责数据搬运；控制层做决策；AI 层做策略输出。**你做的每一件事，几乎都能落到这五层中的某一层**。
+**依赖关系**：硬件层是物理底座；固件层把硬件抽象成可调用的接口；通信层负责数据搬运；控制层做决策；AI 层输出策略。
 
-**OpenDoge 这套教程的设计哲学**：每一层都给你可独立 clone 的子仓库，每一层都配可独立运行的最小示例，等你把五层都跑通，就能拼出一只完整的、能训练、能仿真、能实机部署的四足机器人。
+**为什么要先看这张图**：不同开源项目的"开源程度"差别很大。有的只开算法，有的开硬件图纸，有的只提供 SDK。理解这五层，你才能判断一个项目到底能让你学到什么。
 
 ---
 
 ## 1.4 四足 vs 双足 vs 轮足：为什么先做四足
 
-很多同学会问：人形机器人这么火，为什么不直接做人形？答案很残酷——**人形是博士课题级别的工作量**。
+很多人会问：人形机器人这么火，为什么不直接做人形？答案很现实——**人形的工作量和调试难度高出一个量级**。
 
-| 维度 | 四足 | 双足（人形）| 轮足 |
+| 维度 | 四足 | 双足（人形） | 轮足 |
 |------|------|-------------|------|
 | 自由度 | 12 | 23-30+ | 8-16 |
-| 静态稳定裕度 | 高（3 条腿着地即可站稳）| 极低（单脚着地必倒）| 高 |
+| 静态稳定裕度 | 高（3 条腿着地即可站稳） | 极低（单脚着地必倒） | 高 |
 | 控制难度 | 中 | **极高** | 低 |
-| 主要控制范式 | MPC / WBC / RL 三种都跑得通 | **RL 占绝对主导**（传统方法做不出来）| 经典控制即可 |
-| 训练硬件需求 | 一张 RTX 4090 | **多卡集群**（4096 envs × 30+ DOF）| 一张 3060 |
-| 量产成熟度 | 中（宇树 Go2 已商业）| 低（仍处 demo 阶段）| 中 |
-| OpenDoge 是否覆盖 | ✅ 完整 | ❌（需在 OpenDoge 基础上扩展）| 部分 |
+| 主要控制范式 | MPC / WBC / RL 都能跑通 | **RL 占主导** | 经典控制即可 |
+| 训练硬件需求 | 一张 RTX 4090 级别显卡 | 多卡集群 | 一张 3060 级别显卡 |
+| 量产成熟度 | 中（已有商业整机） | 低（仍在快速迭代） | 中 |
+| 适合入门 | ✅ | ❌ | ✅（但学不到腿足核心） |
 
-**为什么从四足入手最划算**：
+**四足适合作为第一个腿足平台的原因**：
 
-1. **自由度适中**：12 DOF 足够学到腿足机器人的全部核心概念（浮动基座、接触力学、步态规划），但又不会让人陷进人形的高维灾难里。
-2. **控制范式多元**：传统控制（MPC + WBC）和学习范式（PPO + LSTM）都能跑通，你既能接触"老派工程师的严谨"，又能接触"新派 AI 的优雅"。
-3. **开源生态成熟**：Isaac Gym + legged_gym + HIMLoco + legged_control + OpenDoge 这一整套链是现成的，照着做就能出结果。
-4. **迁移到人形有路径**：你在 OpenDoge 上学到的浮动基动力学、WBC、状态估计、RL 训练栈，**70% 可以直接复用到宇树 G1、H1 这类人形平台上**——这不是套话，是实测的迁移率。
-
-> **实操建议**：第一只四足务必做 OpenDoge 这种"主流构型 + 主流电机 + 主流训练栈"的项目，不要追求"自创构型 / 自研电机"。等你把 OpenDoge 跑通、跑稳、跑出你自己的步态库，再去做自研才有意义。
+1. **自由度适中**：12 DOF 足以覆盖浮动基座、接触力学、步态规划、状态估计这些核心概念，又不会陷入人形的高维灾难。
+2. **控制范式多元**：传统控制（MPC + WBC）和强化学习（PPO + LSTM）都能跑通，能建立完整的对照认知。
+3. **开源生态成熟**：从仿真、训练到部署，每一层都有成熟工具链。
+4. **迁移路径清晰**：浮动基座动力学、WBC、状态估计、RL 训练栈，很多知识可以迁移到人形平台。
 
 ---
 
-## 1.5 开源生态地图：这些项目你应该知道
+## 1.5 主流开源方案：先看清地图
 
-四足机器人领域的开源生态已经相当成熟，下面这张图列出你将来一定会遇到的项目和资源，按"对你的 OpenDoge 学习价值"排序：
+"开源"这个词经常被混用。按开放程度和定位，市面上常见的方案大致可以分成五类：
 
-### 必看（直接服务于 OpenDoge 学习路径）
+| 类型 | 代表项目 | 你能拿到什么 |
+|------|----------|--------------|
+| 研究级全栈开源 | [MIT Mini Cheetah](https://biomimetics.mit.edu/)、[ODRI Solo](https://open-dynamic-robot-initiative.github.io/) | 图纸、软件、论文；需要自己制造和调试 |
+| 商业级研究平台 | [ANYmal](https://www.anybotics.com/robotics/anymal/)、[Spot](https://bostondynamics.com/products/spot/) | 高可靠整机 + SDK/研究访问；价格高 |
+| 商业整机 + 开放 SDK | [Unitree Go1/Go2/B2](https://www.unitree.com/opensource/) | 开箱即用整机 + 开发接口；硬件闭源 |
+| 低成本教育套件 | [Stanford Pupper](https://github.com/stanfordroboticsclub/StanfordQuadruped)、[Mini Pupper](https://github.com/mangdangroboticsclub/mini_pupper_ros)、[Bittle](https://www.petoi.com/)、[SpotMicro](https://github.com/mike4192/spotMicro) | 几千元级套件；适合入门和单点学习 |
+| 算法与工具生态 | [legged_gym](https://github.com/leggedrobotics/legged_gym)、[IsaacLab](https://github.com/isaac-sim/IsaacLab)、[HIMLoco](https://github.com/Sage-PhysicalAI/HIMLoco)、[OCS2](https://github.com/leggedrobotics/ocs2) | 训练、控制、仿真工具；不绑定硬件 |
 
-| 项目 | 作用 | 你需要的程度 |
-|------|------|------------|
-| **OpenDoge_origin**（本教程配套）| 总入口 + 各子仓库索引 | ⭐⭐⭐⭐⭐ |
-| **Robotics_Tutorial**（达妙科技 Michael-Jetson）| 24 章完整腿足教学序列 | ⭐⭐⭐⭐⭐ |
-| **HIMLoco**（InternRobotics）| OpenDoge 训练栈的算法基座 | ⭐⭐⭐⭐⭐ |
-| **legged_gym**（leggedrobotics）| Isaac Gym 腿足训练框架鼻祖 | ⭐⭐⭐⭐ |
-| **legged_control**（Qiayuan Liao）| 实机部署架构的工业级参考 | ⭐⭐⭐⭐ |
-| **OCS2**（ETH）| MPC 求解器 | ⭐⭐⭐ |
+下面按类别展开。
 
-### 应看（帮你理解背景）
+### 1.5.1 研究级全栈开源：MIT Mini Cheetah
+
+[MIT Mini Cheetah](https://biomimetics.mit.edu/) 是 2019 年 MIT Biomimetic Robotics Lab 发布的 12 自由度四足机器人，重量约 9 kg，能跑、能跳，还完成了四足机器人的第一次后空翻。
+
+它的意义不只是"动作炫"：
+
+- **控制范式影响深远**：本体感知 + 凸优化 MPC + 全身冲量控制，这套思路被后来的大量四足项目借鉴。
+- **控制软件开源**：MIT 公开了 [Cheetah-Software](https://github.com/mit-biomimetics/Cheetah-Software)，包含状态估计、MPC、步态调度等核心模块。
+- **硬件资料公开**：论文、执行器设计和机械资料可以查到，但它不是一个"下单就能组装"的套件。
+
+**门槛**：定制执行器、加工件、调试工作量都很大。它更适合有加工和电子条件的研究实验室，而不是零基础个人。
+
+**项目入口**：[MIT Biomimetic Robotics Lab](https://biomimetics.mit.edu/) · [Cheetah-Software](https://github.com/mit-biomimetics/Cheetah-Software)
+
+### 1.5.2 研究级全栈开源：ODRI Solo
+
+[Open Dynamic Robot Initiative（ODRI）](https://open-dynamic-robot-initiative.github.io/) 是一个欧洲研究机构联盟，代表平台是 Solo 8 / Solo 12。它把**电机、驱动器、机械结构和控制软件**几乎全部开源，目标是做可复现、低成本的力矩控制研究平台。
+
+- **优点**：全栈开放，力矩控制能力强，结构 3D 打印，模块化程度高，适合做算法对比实验。
+- **门槛**：仍然需要自己采购、组装、调试，电子和机械门槛不低。
+- **适合谁**：需要一台"完全可控、可改"的研究平台的高校实验室。
+
+**项目入口**：[ODRI 官网](https://open-dynamic-robot-initiative.github.io/) · [GitHub 组织](https://github.com/open-dynamic-robot-initiative)
+
+### 1.5.3 商业级研究平台：ANYmal 与 Spot
+
+这两类代表的是"性能和可靠性上限"，但都不是开源硬件。
+
+**[ANYmal（ANYbotics）](https://www.anybotics.com/robotics/anymal/)**：ETH 孵化出的工业巡检四足平台。硬件是商业产品，但 [ANYmal Research](https://www.anymal-research.org/) 计划会向研究用户开放控制软件、仿真和文档；ETH 的 [OCS2](https://github.com/leggedrobotics/ocs2)、[elevation_mapping](https://github.com/ANYbotics/elevation_mapping) 等核心算法也是开源的。
+
+**[Spot（Boston Dynamics）](https://bostondynamics.com/products/spot/)**：商业四足的事实标准之一，提供 Python SDK 和开放的开发接口，广泛用于工业和科研。硬件和底层软件闭源，价格通常在数十万元级。
+
+**项目入口**：[ANYmal 产品页](https://www.anybotics.com/robotics/anymal/) · [ANYmal Research](https://www.anymal-research.org/) · [Spot SDK](https://github.com/boston-dynamics/spot-sdk) · [Spot 开发文档](https://dev.bostondynamics.com/)
+
+**适合谁**：有预算的企业和实验室，需要的是"稳定可靠的平台"，而不是"从零造一台机器人"。
+
+### 1.5.4 商业整机 + 开放 SDK：Unitree
+
+[宇树](https://www.unitree.com/)的 [Go1](https://www.unitree.com/go1/)、[Go2](https://www.unitree.com/go2/)、[A1](https://www.unitree.com/a1/)、[B2](https://www.unitree.com/b2/) 是国内最常被拿来入门和做项目的商业四足。硬件闭源，但开放了 SDK、ROS 接口和训练代码（如 [unitree_legged_sdk](https://github.com/unitreerobotics/unitree_legged_sdk)、[unitree_rl_gym](https://github.com/unitreerobotics/unitree_rl_gym)），并且和 legged_gym / rsl_rl 生态兼容。
+
+- **优点**：开箱即用，可靠性和性能远好于自组装平台，价格比 Spot/ANYmal 低一个数量级。
+- **缺点**：你学到的是"如何用这台机器人做算法和部署"，而不是机械设计、电机协议和底层固件。
+- **适合谁**：想尽快用真机跑算法、做项目演示，或者预算有限但不想自己装配的人。
+
+**项目入口**：[Unitree 官网](https://www.unitree.com/) · [开源项目页](https://www.unitree.com/opensource/) · [unitree_rl_gym](https://github.com/unitreerobotics/unitree_rl_gym)
+
+### 1.5.5 低成本教育套件：Pupper、Mini Pupper、Bittle、SpotMicro
+
+这一类最接近"教育"定位，但各自的覆盖范围不同。
+
+| 项目 | 特点 | 适合学什么 | 局限 |
+|------|------|-----------|------|
+| **[Stanford Pupper](https://github.com/stanfordroboticsclub/StanfordQuadruped)** | 开源、3D 打印、树莓派、无刷电机力矩控制，整机可控制在 1000 美元以内 | 机械装配、基础步态、ROS/Python | 负载和算力有限，动态性能一般 |
+| **[Mini Pupper](https://github.com/mangdangroboticsclub/mini_pupper_ros)** | MangDang 出品，开源、ROS2/Ubuntu、支持视觉和 AI 演示 | ROS2、视觉、入门级四足开发 | 硬件性能和扩展性有限 |
+| **[Petoi Bittle](https://www.petoi.com/)** | 手掌大小、Arduino 生态、开源固件 | 编程入门、舵机步态、创客项目 | 不能做高性能动态控制 |
+| **[SpotMicro](https://github.com/mike4192/spotMicro)** | 3D 打印的 Spot 外形复刻，舵机驱动 | 机械结构、装配、基础运动 | 动力学性能弱，更偏 DIY |
+| **[OpenDog](https://github.com/XRobots/openDogV3)** | James Bruton 的 DIY 四足项目，结构开源，社区复刻多 | 机械设计、创客制作 | 偏演示，动态性能有限 |
+
+**共同点**：价格低、上手快，适合建立兴趣和验证基础概念；但通常只覆盖五层技术中的一两层，离"训练 + Sim2Real + 实机部署"的完整链路还有距离。
+
+**项目入口**：[Stanford Pupper 论文](https://arxiv.org/abs/2110.00736) · [Mini Pupper 文档](https://minipupperdocs.readthedocs.io/) · [Petoi OpenCat](https://github.com/PetoiCamp/OpenCat-Quadruped-Robot) · [SpotMicroAI 文档](https://spotmicroai.readthedocs.io/)
+
+### 1.5.6 算法与工具生态：不造机器人，但决定上限
+
+还有一类项目不提供机器人，却几乎被所有四足团队使用：
 
 | 项目 | 作用 |
 |------|------|
-| **MIT Mini Cheetah** | 力控四足硬件开源鼻祖 |
-| **Unitree SDK** | Go1/Go2 商业四足开发接口 |
-| **ETH ANYmal** | 工业级四足代表 |
-| **Boston Dynamics Spot SDK** | 商业四足 API 参考 |
-| **IsaacLab** | NVIDIA 下一代训练框架（OpenDoge 即将迁移）|
-| **MuJoCo Menagerie** | 高质量 MJCF 模型库 |
+| **[legged_gym](https://github.com/leggedrobotics/legged_gym)** | Isaac Gym 上的腿足 RL 训练框架，很多四足训练代码的起点 |
+| **[IsaacLab](https://github.com/isaac-sim/IsaacLab)** | NVIDIA 基于 Isaac Sim 的下一代机器人学习框架 |
+| **[HIMLoco](https://github.com/Sage-PhysicalAI/HIMLoco)** | 混合内部模型 + LSTM Actor-Critic 的训练栈，强调地形适应 |
+| **[legged_control](https://github.com/qiayuanl/legged_control)** | MPC + WBC 的实机控制框架，工业级部署参考（已归档，仍可参考） |
+| **[OCS2](https://github.com/leggedrobotics/ocs2)** | ETH 的切换系统最优控制工具箱，常用于 MPC |
+| **[MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie)** | 高质量 MuJoCo 模型库，省去自己做 URDF/MJCF 的时间 |
 
-### 中文社区（解决你踩坑时找人问）
+**结论**：想学算法，不一定需要先拥有机器人；想做出能上实机的系统，迟早要理解这些工具。
 
-| 来源 | 价值 |
-|------|------|
-| **RoboParty 飞书 wiki** | Roboparty 团队出品的人形/四足运控长文 |
-| **LocoWiki（Lain-Ego0）**| RC 比赛视角的足式机器人实战经验 |
-| **RoboMaster 社区** | 国家级机器人竞赛技术讨论 |
-| **知乎"足式机器人"专栏** | 大量工程师经验贴 |
+### 1.5.7 一张表看清差异
+
+| 方案 | 类型 | 开放程度 | 成本 | 性能/可靠性 | 适合谁 |
+|------|------|----------|------|-------------|--------|
+| [MIT Mini Cheetah](https://biomimetics.mit.edu/) | 研究级 | 控制软件开源，硬件资料公开 | 高 | 高动态，维护成本高 | 有条件的实验室 |
+| [ODRI Solo](https://open-dynamic-robot-initiative.github.io/) | 研究级 | 硬件 + 软件全栈开源 | 中高 | 力矩控制强，组装调试难 | 研究实验室 |
+| [ANYmal](https://www.anybotics.com/robotics/anymal/) | 商业研究平台 | 研究软件/仿真开放，硬件闭源 | 很高 | 工业级可靠 | 有预算的实验室/企业 |
+| [Spot](https://bostondynamics.com/products/spot/) | 商业平台 | SDK 开放，软硬件闭源 | 很高 | 工业级可靠 | 企业/行业应用 |
+| [Unitree Go2/B2](https://www.unitree.com/go2/) | 商业整机 | SDK/训练代码开放，硬件闭源 | 中高 | 商业级，性价比高 | 想直接用真机的人 |
+| [Stanford Pupper](https://github.com/stanfordroboticsclub/StanfordQuadruped) / [Mini Pupper](https://github.com/mangdangroboticsclub/mini_pupper_ros) / [Bittle](https://www.petoi.com/) | 教育创客 | 硬件/软件开源程度不一 | 低 | 入门级，性能有限 | 学生/爱好者 |
 
 ---
 
-## 1.6 一些心理预期：做四足机器人不是写代码
+## 1.6 OpenDoge 的定位：教育级全栈整合
+
+看到这里，再介绍本教程使用的平台就清楚了。
+
+[OpenDoge](https://github.com/OpenDogeRobotics)（OpenDog V1.1）是一台约 4.6 kg 的 12 自由度四足机器人：EL05/RobStride 关节电机、DM-IMU-L1 六轴 IMU、CHIWU 4×CAN，训练用 **mjlab 1.6 + RSL-RL PPO**，验证用 MuJoCo Sim2Sim，实机部署用**非 ROS 的 C++17 运行时**，另有浏览器仿真器。项目拆成 hardware / description / train / deploy / github.io / origin 六个子仓库，可以独立 clone。
+
+**项目入口**：[OpenDoge GitHub 组织](https://github.com/OpenDogeRobotics) · [OpenDoge_origin](https://github.com/OpenDogeRobotics/OpenDoge_origin) · [OpenDoge_train](https://github.com/OpenDogeRobotics/OpenDoge_train) · [OpenDoge_deploy](https://github.com/OpenDogeRobotics/OpenDoge_deploy)
+
+**它的定位不是"性能最强的四足"，而是"把学习链路补齐的教育级全栈平台"。**
+
+### 和主流方案相比，强在哪、弱在哪
+
+| 维度 | [OpenDoge](https://github.com/OpenDogeRobotics) | [MIT Mini Cheetah](https://biomimetics.mit.edu/) | [Unitree Go2](https://www.unitree.com/go2/) | [Stanford Pupper](https://github.com/stanfordroboticsclub/StanfordQuadruped) | [ANYmal](https://www.anybotics.com/robotics/anymal/) / [Spot](https://bostondynamics.com/products/spot/) |
+|------|----------|------------------|-------------|-----------------|----------------|
+| 定位 | 教育级全栈 | 研究级高动态 | 商业整机 | 低成本教育 | 工业级 |
+| 开源程度 | 六仓库全栈开源 | 控制软件 + 公开资料 | SDK/训练代码，硬件闭源 | 硬件 + 软件开源 | SDK/研究软件，硬件闭源 |
+| 成本 | 万元级（BOM 待发布） | 高 | 1 万元级 | 数千元 | 数十万元级 |
+| 性能/可靠性 | 教育级，够用 | 高动态 | 商业级 | 入门级 | 工业级 |
+| 学习覆盖 | 硬件 → 运行时 → 训练 → 部署 | 控制/算法为主 | 算法/部署为主 | 机械/基础控制 | 算法/系统集成 |
+| 上手难度 | 中高 | 高 | 低 | 低 | 高（且贵） |
+
+**OpenDoge 的优势**：
+
+- **全链路**：从机械结构、URDF、CAN 通信到 mjlab 训练、Sim2Sim、非 ROS C++ 运行时，每一层都有对应仓库和章节。
+- **成本可控**：核心电机和传感器在国内可以直接买到；完整 BOM 尚未发布，成本以实际采购为准。
+- **中文资料**：教程、注释、踩坑记录都是中文的，降低第一道语言门槛。
+- **可修改**：不是封装好的黑盒，你可以改奖励函数、改任务、改部署运行时。
+
+**OpenDoge 的不足**：
+
+- **性能不是卖点**：最大速度、负载、续航、防护等级都比不上 Unitree、ANYmal、Spot 这类商业整机。
+- **可靠性不是工业级**：它适合学习和实验，不适合直接用于高危或商业场景。
+- **生态规模较小**：社区、文档和第三方工具不如 legged_gym、IsaacLab、Unitree 生态成熟。
+- **需要自己装配和调试**：硬件采购、打印、接线、CAN 配置、参数对齐，都是学习的一部分，也是门槛。
+
+### 明确边界：它不是给谁用的
+
+<Callout title="OpenDoge 不承诺这些" type="warn">
+  **不是工业级产品**：不要拿它直接做变电站巡检、消防救援等高风险场景。<br />
+  **不是性能天花板**：不要期待它跑出商业整机的速度和稳定性。<br />
+  **不是零门槛套件**：需要 Linux、Python/C++ 和大量调试耐心。<br />
+  **不是唯一选择**：只想用真机，Unitree 更省事；只想学算法，仿真 + legged_gym 就够；想做高动态研究，看 Mini Cheetah / ODRI。
+</Callout>
+
+### 那为什么这套教程选它
+
+因为本教程的目标不是"造一台能卖钱的机器人"，而是**让一个学生从零理解四足机器人的每一层，并亲手跑通一遍**。在这个目标下，全栈覆盖、成本可控、中文资料完整，比"跑得快"重要得多。
+
+<Callout title="一句话定位" type="idea">
+  OpenDoge 是一台用来学的狗：它追求的是"每一层都能看懂、能改、能跑通"，而不是"跑得最快、最稳、最贵"。
+</Callout>
+
+---
+
+## 1.7 一些心理预期：做四足机器人不是写代码
 
 最后这一节是过来人的大实话。
 
 **事实 1：硬件是第一道坎**。代码写得再漂亮，电机选型不对、CAN 线接反、IMU 校准没做，狗子就是不动。从下单电机到第一次通电调试，通常要 2-4 周。这段时间你会反复怀疑自己。
 
-**事实 2：仿真跑通 ≠ 实机能跑**。Isaac Gym 里训练出来的策略，搬到 MuJoCo 里能跑（Sim2Sim），但搬到真机上大概率会摔倒——这就是 Sim2Real gap。OpenDoge 的解法是：先把 Sim2Sim 跑通，再去碰实机，**不要跳级**。
+**事实 2：仿真跑通 ≠ 实机能跑**。仿真里训练出来的策略，搬到 MuJoCo 里能跑（Sim2Sim），但搬到真机上大概率会摔倒——这就是 Sim2Real gap。比较稳妥的路线是：先把 Sim2Sim 跑通，再做执行器建模、延迟补偿和域随机化，最后再上实机，**不要跳级**。
 
-**事实 3：你会花 50% 的时间在 debug 上**。URDF 加载报错、ONNX 推理慢 10 倍、CAN 总线掉线、policy 输出 nan、IMU 数据跳变……这些坑每一个都要花数小时到数天。**调通一个坑的成就感，往往比写完一段新代码还强**。
+**事实 3：你会花大量时间在 debug 上**。URDF 加载报错、ONNX 推理慢 10 倍、CAN 总线掉线、policy 输出 NaN、IMU 数据跳变……这些坑每一个都要花数小时到数天。调通一个坑的成就感，往往比写完一段新代码还强。
 
-**事实 4：你不需要懂所有层**。本教程五层结构是让你"看见全局"，但真正做项目时分工很自然：有人专攻机械，有人专攻嵌入式，有人专攻控制，有人专攻 AI。**关键是你至少有一层能钻深，其他层能看懂**。
+**事实 4：你不需要懂所有层**。五层结构是让你"看见全局"，但真正做项目时分工很自然：有人专攻机械，有人专攻嵌入式，有人专攻控制，有人专攻 AI。关键是你至少有一层能钻深，其他层能看懂。
 
-**事实 5：开源社区是真实存在的**。OpenDoge 的 issue 区、RoboParty 的飞书群、知乎专栏的评论区——你遇到的问题，95% 别人都遇到过。学会**问一个好问题**（最小复现 + 日志 + 已尝试），能让你少走很多弯路。
+**事实 5：开源社区是真实存在的**。你遇到的问题，95% 别人都遇到过。学会**问一个好问题**（最小复现 + 日志 + 已尝试），能让你少走很多弯路。
 
 ---
 
@@ -169,9 +278,9 @@ description: 为什么是四足机器人，为什么是 OpenDoge，这个赛道�
 
 这一章我们确立了四件事：
 
-1. **四足机器人正处于"硬件白菜化 + 仿真平民化 + 知识开源化"的历史窗口期**，现在入场是最划算的。
-2. **OpenDoge 是中国版的 Mini Cheetah 教学版**，覆盖硬件到 AI 的全栈，每层都有独立可跑的最小示例。
-3. **学习路径是五层结构**：硬件 → 固件 → 通信 → 控制 → AI，每层都有主流开源工具链支撑。
-4. **从四足入手是最划算的选择**，自由度适中、控制范式多元、开源生态成熟、能平滑迁移到人形。
+1. **四足机器人正处于"硬件白菜化 + 仿真平民化 + 知识开源化"的窗口期**，现在入场的学习成本比五年前低得多。
+2. **开源方案分几类**：研究级全栈（Mini Cheetah、ODRI）、商业研究平台（ANYmal、Spot）、商业整机 + SDK（Unitree）、低成本教育套件（Pupper、Bittle）、算法工具生态（legged_gym、IsaacLab、HIMLoco）。
+3. **OpenDoge 的定位是教育级全栈整合**：覆盖从硬件到部署的完整链路，成本和中文资料友好；但性能、可靠性和生态规模都不是它的强项。
+4. **选型要看目标**：想理解全栈，选 OpenDoge；想直接用真机，选 Unitree；想做高动态研究，看 Mini Cheetah / ODRI；只想学算法，仿真 + 开源训练框架就够了。
 
 下一章 [1.2 知识地图](/docs/01-quick-start/knowledge-map) 会把五层结构进一步拆开，给你一张"每一层要学什么、学到什么程度、用什么工具"的详细清单。

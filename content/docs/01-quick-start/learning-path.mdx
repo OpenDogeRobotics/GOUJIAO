@@ -58,9 +58,9 @@ OpenDoge 学员背景差异极大——有人是机械系大三想参加 RC 比�
 
 **第 1-2 周 · 入门（5+10 小时）**
 - 通读本教程第 1 章（你现在读的这一章）
-- 安装 Ubuntu 22.04 + CUDA + Isaac Gym
-- 跑通 legged_gym 的 a1 demo（不依赖 OpenDoge，先熟悉工具链）
-- **产出物**：能在 Isaac Gym 里看到 Unitree A1 走两步
+- 安装 Ubuntu 22.04 + NVIDIA 驱动 + uv + mjlab
+- 跑通 mjlab 的 OpenDoge baseline 回放（先熟悉新工具链）
+- **产出物**：能在 Viser 里回放 OpenDoge flat baseline
 
 **第 3-4 周 · OpenDoge 仿真闭环（15+15 小时）**
 - clone OpenDoge 六个子仓库到本地
@@ -70,14 +70,14 @@ OpenDoge 学员背景差异极大——有人是机械系大三想参加 RC 比�
 
 **第 5-6 周 · 下单硬件 + 队伍分工（20+20 小时）**
 - 团队 3-4 人分工：机械 1 人 / 嵌入式 1 人 / 控制 1 人 / AI 1 人
-- 下单 EL05 电机 × 12、DM-IMU-L1 × 1、USB2CAN × 1、电池
+- 下单 EL05 电机 × 12、DM-IMU-L1 × 1、CHIWU 4×CAN × 1、Orange Pi 5 × 1、电池
 - 找校园 3D 打印资源（PLA/PETG/尼龙）
 - **产出物**：BOM 清单 + 采购单 + 分工表
 
 **第 7-10 周 · 硬件装配 + 固件烧录（40+40 小时）**
 - 装配 OpenDoge_hardware 的 STEP 文件
 - 12 个电机走线（注意 CAN 总线拓扑：can0-can3 ↔ FL/FR/RL/RR）
-- 烧录 OpenDoge_firmware，连接 IMU
+- 构建并运行 OpenDoge_deploy，连接 DM-IMU-L1
 - **产出物**：能独立通电，所有电机能转
 
 **第 11-13 周 · 实机调试（50+50 小时）**
@@ -98,7 +98,7 @@ OpenDoge 学员背景差异极大——有人是机械系大三想参加 RC 比�
 
 | 周数 | 考核内容 | 通过标准 |
 |------|---------|---------|
-| 2 | 仿真跑通 | Isaac Gym 里 A1 能走 |
+| 2 | 仿真跑通 | mjlab baseline 回放成功 |
 | 4 | OpenDoge 仿真闭环 | MuJoCo 里 OpenDoge 能走完整步态 |
 | 6 | 团队就绪 | BOM 全部下单、3D 打印件到位 |
 | 10 | 硬件闭环 | 真机 12 个电机能转、IMU 有数据 |
@@ -107,7 +107,7 @@ OpenDoge 学员背景差异极大——有人是机械系大三想参加 RC 比�
 
 ### 常见坑
 
-- **坑 1：硬件没到货就干等**——用 legged_gym 的 a1 demo 把软件链路先打通，等硬件到了直接对接
+- **坑 1：硬件没到货就干等**——用 mjlab 的 OpenDoge baseline 把软件链路先打通，等硬件到了直接对接
 - **坑 2：一个人扛全栈**——OpenDoge 团队作战 3-4 人最舒服，一个人全栈会累死
 - **坑 3：仿真完美就以为实机也行**——Sim2Real gap 是真实存在的，第 11 周开始就要预留 30% 时间给真机调试
 - **坑 4：忽视比赛规则的细节**——RC 比赛每年规则都在变，组委会对 26 赛季做了改革，提前通读规则文档
@@ -129,9 +129,9 @@ OpenDoge 学员背景差异极大——有人是机械系大三想参加 RC 比�
 
 **第 1-2 周 · 基础突击（10+15 小时）**
 - 通读 Robotics_Tutorial/05_运动控制/10_足式/10_序章上篇（建立全景认知）
-- 把 GOUJIAO 第 2 章（知识地图）的技能矩阵过一遍
-- 跑通 Isaac Gym + legged_gym + OpenDoge 的仿真训练
-- **产出物**：能在 Isaac Gym 里看到 OpenDoge 走，导出 ONNX
+- 把《狗叫教程》第 2 章（知识地图）的技能矩阵过一遍
+- 跑通 mjlab + OpenDoge 的仿真训练
+- **产出物**：能在 Viser 里回放 OpenDoge，导出 ONNX
 
 **第 3-4 周 · 运动学与动力学（15+15 小时）**
 - 学完 Robotics_Tutorial/05_运动控制/10_足式/50_空间向量与浮动基座动力学
@@ -145,12 +145,12 @@ OpenDoge 学员背景差异极大——有人是机械系大三想参加 RC 比�
 
 **第 7-8 周 · RL 训练（20+20 小时）**
 - Robotics_Tutorial/05_运动控制/10_足式/190_腿足RL训练栈
-- HIMLoco 论文精读
+- RSL-RL PPO 源码与 mjlab 任务配置精读
 - **产出物**：能基于 OpenDoge 训练一个 PPO 策略并导出 ONNX
 
 **第 9-10 周 · Sim2Sim + 工程实践（15+15 小时）**
 - Robotics_Tutorial/05_运动控制/10_足式/200_RL的CPP部署
-- Robotics_Tutorial/05_运动控制/10_足式/240_legged_control精读
+- OpenDoge_deploy 源码精读（状态机、48 维观测、PD 与 CAN）
 - **产出物**：能写出一个 C++ ONNX 推理节点，能在 MuJoCo 里跑通
 
 **第 11-12 周 · 项目沉淀（20+20 小时）**
@@ -180,7 +180,7 @@ OpenDoge 学员背景差异极大——有人是机械系大三想参加 RC 比�
 
 - **Pinocchio / CasADi**：动力学建模标配
 - **OCS2 / Crocoddyl**：MPC 求解器标配
-- **Isaac Gym / IsaacLab / MuJoCo**：仿真训练标配
+- **mjlab / MuJoCo / IsaacLab（对照）**：仿真训练标配
 - **PyTorch + PPO / SAC**：RL 训练标配
 - **ONNX Runtime / TensorRT**：模型部署标配
 - **C++ 实时控制**：嵌入式部署标配
@@ -219,7 +219,7 @@ OpenDoge 学员背景差异极大——有人是机械系大三想参加 RC 比�
 - Robotics_Tutorial/05_运动控制/10_足式/190_腿足RL训练栈
 - Robotics_Tutorial/05_运动控制/10_足式/200_RL的CPP部署
 - Robotics_Tutorial/05_运动控制/10_足式/210_RL与MPC混合范式
-- 选 1 篇最近 2 年的 SOTA 论文做精读+复现（HIMLoco / BeyondMimic / DreamWaq / RGMT 任选）
+- 选 1 篇最近 2 年的 SOTA 论文做精读+复现（RSL-RL / HIMLoco / BeyondMimic / DreamWaq 任选）
 - **产出物**：能复现一篇 SOTA 论文并写一份复现报告
 
 **第 13-16 周 · 方向调研（30+30+30+30 小时）**
@@ -254,7 +254,7 @@ OpenDoge 学员背景差异极大——有人是机械系大三想参加 RC 比�
 
 - **Robotics_Tutorial**：24 周对应它的"全栈博士路径"
 - **Robotics_Tutorial/05_运动控制/10_足式/260_研究方向与博士导引**：研究方向清单
-- **arXiv 论文**：HIMLoco / BeyondMimic / DreamWaq / RGMT / BFM 等近 2 年 SOTA
+- **arXiv 论文**：RSL-RL / HIMLoco / BeyondMimic / DreamWaq / BFM 等近 2 年 SOTA
 - **会议/期刊**：ICRA / IROS / RSS / CoRL / T-RO / RA-L
 
 ---
@@ -275,11 +275,11 @@ OpenDoge 学员背景差异极大——有人是机械系大三想参加 RC 比�
 ## 2026-06-13 第 X 周
 
 **今天完成**：
-- 跑通 legged_gym a1 demo（终于把 CUDA 版本问题解决了）
+- 跑通 mjlab baseline 回放（终于把 uv / CUDA 问题解决了）
 - 学完正向运动学
 
 **卡住的地方**：
-- Isaac Gym 安装时缺 libEGL.so（已用 `apt install libegl1-mesa` 解决）
+- MuJoCo 渲染缺 libEGL.so（已用 `apt install libegl1-mesa` 解决）
 
 **明天计划**：
 - 开始学逆运动学
@@ -354,7 +354,7 @@ OpenDoge 学员背景差异极大——有人是机械系大三想参加 RC 比�
 
 | 阶段 | 路径 A 产出 | 路径 B 产出 | 路径 C 产出 |
 |------|------------|------------|------------|
-| 第 2 周 | Isaac Gym 里 A1 能走 | OpenDoge 训练+ONNX 闭环 | 浮动基座动力学推导笔记 |
+| 第 2 周 | mjlab baseline 回放成功 | OpenDoge 训练+ONNX 闭环 | 浮动基座动力学推导笔记 |
 | 第 4 周 | OpenDoge Sim2Sim 闭环 | Pinocchio 正逆动力学 | Robotics_Tutorial 前 10 章读书笔记 |
 | 第 6 周 | BOM 清单 + 采购单 | WBC + MPC 至少一个跑通 | WBC QP 完整推导 |
 | 第 8 周 | 团队分工表 | PPO 训练熟练 | SOTA 论文复现报告 |

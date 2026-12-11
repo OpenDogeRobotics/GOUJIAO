@@ -1,871 +1,245 @@
 ---
 title: 训练调优与部署
-description: 训练加速、奖励调参、Sim2Real、ONNX 导出、实机部署
+description: mjlab 训练、baseline、ONNX 导出与 48 维 Sim2Real
 ---
 
 # 训练调优与部署 🚀
 
 ## 这一章在干嘛
 
-前 3 章你学了 RL、模仿学习、视觉——理论部分完了。这一章进入**实战**——怎么把训练跑得快、训得稳、最后部署到真机。
+前几章讲了 RL、模仿学习和视觉的理论。这一章进入实战：用 **mjlab 1.6 + RSL-RL PPO** 训练 OpenDoge，回放 baseline，导出 ONNX，再通过 48 维契约部署到 MuJoCo 和实机。
 
 读完这一章你应该得到：
 
-1. **训练加速**——RTX 4090 最佳配置
-2. **奖励调参**——系统化调参方法
-3. **Sim2Real 调优**——真机部署全流程
-4. **ONNX 导出**——训练栈到部署的桥
-5. **实机部署调试**——现场排错
+1. 一套**可跑通的训练环境**——`uv sync`、`list-envs`、`baseline-play`；
+2. 一张**任务与 baseline 对照表**——6 个任务、4 个 baseline、各自观测维度；
+3. 一套**训练/调参/导出流程**——`train` → `play`/Viser → `opendoge-export`；
+4. 一份**Sim2Real 检查清单**——48 维观测、Kp/Kd、action_scale、CAN 时序；
+5. 知道**多技能策略为什么不能直接上实机**。
+
+<Callout title="训练主线已迁移到 mjlab" type="warn">
+  当前 `OpenDoge_train` 默认分支是 **mjlab**：mjlab 1.6.0（MuJoCo-Warp）+ RSL-RL PPO，不再依赖 Isaac Gym。
+  `isaacgym` 分支只用于复现历史结果；旧教程里的 `himloco.yml`、`legged_gym/scripts/train.py` 已经过时。
+</Callout>
 
 ---
 
-## 5.4.1 训练加速：让 RL 训练跑得更快
+## 5.4.1 训练环境
 
-### 1. 硬件配置推荐
-
-**OpenDoge V1.0 训练推荐**：
-
-| 硬件 | 最低 | 推荐 | 旗舰 |
-|------|------|------|------|
-| GPU | RTX 3060 (12GB) | RTX 4090 (24GB) | RTX 5090 (32GB) |
-| CPU | 8 核 | 16 核 | 32 核 |
-| 内存 | 32GB | 64GB | 128GB |
-| 存储 | 256GB SSD | 1TB NVMe | 2TB NVMe |
-
-**为什么需要这么多 CPU 核**——Isaac Gym 用 CPU 做物理仿真，CPU 核多 = 仿真步并行多。
-
-**OpenDoge V1.0 在 4090 上的训练时间**：
-
-- 基础 RL（HIMLoco）：4-6 小时
-- 加视觉（RMA + 视觉策略）：12-18 小时
-- 加模仿学习（BeyondMimic）：24-48 小时
-
-### 2. Isaac Gym 配置
-
-**OpenDoge V1.0 默认配置**：
-
-```python
-# legged_gym/envs/opendoge/opendoge_config.py
-class OpendogeCfg:
-    class sim:
-        dt = 0.005                  # 200 Hz 物理仿真
-        substeps = 1                # 子步数
-        gravity = [0., 0., -9.81]  # 重力
-        up_axis = 2                 # z 轴朝上
-        
-        class physx:
-            num_threads = 10        # 物理线程数
-            solver_type = 1         # TGS 求解器
-            num_position_iterations = 4
-            num_velocity_iterations = 1
-            contact_offset = 0.01
-            rest_offset = 0.0
-            bounce_threshold_velocity = 0.5
-            max_depenetration_velocity = 1.0
-            default_buffer_size_multiplier = 5
-            contact_collection = 2  # CC_LAST_FRAME
-    
-    class env:
-        num_envs = 4096             # 并行环境数
-        episode_length_s = 20       # 20 秒
-    ...
-```
-
-**4090 GPU 上的最佳 num_envs**：
-
-- 12GB 显存 → 2048 envs
-- 16GB 显存 → 3072 envs
-- 24GB 显存 → 4096-8192 envs
-- 32GB 显存 → 8192-12288 envs
-
-### 3. 多 GPU 训练
-
-**OpenDoge V1.0 暂不支持**——Isaac Gym 单 GPU 限制。
-
-**如果是 Isaac Lab**：
-
-```python
-# 启动多 GPU
-torchrun --nproc_per_node=2 scripts/train.py \
-    --task=opendoge \
-    --headless
-```
-
-### 4. 训练速度瓶颈
-
-**CPU 瓶颈**：
-
-- 症状：GPU 利用率 < 50%
-- 解法：增加 CPU 核，减小 `num_envs`（如果 CPU < GPU）
-
-**GPU 瓶颈**：
-
-- 症状：CPU 利用率 < 50%
-- 解法：增加 `num_envs`，增加网络规模
-
-**内存瓶颈**：
-
-- 症状：频繁 swap
-- 解法：减小 `num_envs`，减小 buffer
-
-### 5. 训练检查清单
+| 项目 | 要求 |
+|------|------|
+| 系统 | Ubuntu 22.04 推荐 |
+| Python | 3.10–3.13 |
+| 包管理 | `uv` |
+| 框架 | `mjlab==1.6.0`（MuJoCo-Warp） |
+| RL | RSL-RL PPO |
+| PyTorch | ≥ 2.7（`--extra cu128` 或 `--extra cpu`） |
+| GPU | 训练建议 NVIDIA；CPU 只做配置 smoke |
 
 ```bash
-# 训练前
-[ ] 安装 CUDA 12.4+
-[ ] 安装 PyTorch 2.0+ with CUDA
-[ ] 安装 Isaac Gym Preview 4
-[ ] 验证 GPU 识别: nvidia-smi
-[ ] 验证 Isaac Gym: python -c "import isaacgym; print(isaacgym.__version__)"
-[ ] 启动一个 30 分钟训练，确认没崩
-
-# 训练中
-[ ] 监控 GPU 温度（< 85°C）
-[ ] 监控 GPU 利用率（目标 80%+）
-[ ] 监控 TensorBoard 指标
-[ ] 备份 checkpoint 到 OSS 或外置存储
-
-# 训练后
-[ ] 检查 reward 曲线
-[ ] 检查 episode length
-[ ] play.py 测试可视化
-[ ] 导出 ONNX
-[ ] Sim2Sim 验证
+git clone -b mjlab https://github.com/OpenDogeRobotics/OpenDoge_train.git
+cd OpenDoge_train
+uv sync --extra cu128        # CPU 检查用 --extra cpu
+uv run list-envs
 ```
 
 ---
 
-## 5.4.2 奖励函数调参
+## 5.4.2 任务与 baseline
 
-**奖励调参是最耗时的环节**——一个项目可能花 1-2 周专门调奖励。
+| 任务 ID | 能力 | Actor 观测 |
+|---------|------|-----------|
+| `LainLab-OpenDoge-Flat` | 平地速度跟踪 | 48 |
+| `LainLab-OpenDoge-Rough` | 粗糙地形速度跟踪 | 213 |
+| `LainLab-OpenDoge-Getup` | 平地起身 | 48 |
+| `LainLab-OpenDoge-Handstand` | 前腿倒立 | 48 |
+| `LainLab-OpenDoge-Jump` | 原地/移动跳跃 | 51 |
+| `LainLab-OpenDoge-Skills-Flat` | walk / handstand / getup / jump 单策略多技能 | 57 |
 
-### 调参方法论
+**内置 baseline**：
 
-**1. 顺序调参法**
-
-按优先级调：
-
-```
-1. 任务奖励（tracking）
-   ↓ 学到"会走"
-2. 姿态/能量正则
-   ↓ 学到"走得稳"
-3. 步态/接触奖励
-   ↓ 学到"走得像"
-4. 边角细节（doe_acc, action_rate）
-   ↓ 学到"走得优雅"
-```
-
-**2. 单一变量法**
-
-每次只改一项：
-
-```python
-# 第一次训练：所有项都用默认值
-# 第二次：tracking_lin_vel +20%
-# 第三次：tracking_lin_vel +40%
-# ...
-# 找到"奖励不再上升"的那个点
+```text
+src/baseline/opendoge/
+  flat/    ← 平地速度跟踪
+  rough/   ← 粗糙地形
+  getup/   ← 起身
+  skills/  ← 多技能
 ```
 
-**3. 消融法**
-
-关掉某些项看效果：
-
-```python
-# 训练 A: 全部奖励
-# 训练 B: 去掉 energy 奖励
-# 训练 C: 去掉 orientation 奖励
-# 比较性能
-```
-
-### OpenDoge 调参经验
-
-**阶段 1：让狗子先站起来**
-
-```python
-# 训练初期：去掉任务奖励，加大姿态/高度奖励
-class OpendogeRewardsV1:
-    tracking_lin_vel = 0.0       # 关闭
-    tracking_ang_vel = 0.0       # 关闭
-    lin_vel_z = -1.0
-    ang_vel_xy = -0.05
-    flat_orientation = -5.0      # 加大
-    base_height = -20.0          # 加大
-    torques = -0.0001
-    dof_acc = -2.5e-7
-    termination = -200.0
-```
-
-**阶段 2：让狗子走**
-
-```python
-# 训练中期：加任务奖励
-class OpendogeRewardsV2:
-    tracking_lin_vel = 1.5       # 开启
-    tracking_ang_vel = 0.5       # 开启
-    # ... 其他同 V1
-```
-
-**阶段 3：让狗子走得稳**
-
-```python
-# 训练后期：加细节奖励
-class OpendogeRewardsV3:
-    # ... V2 所有项
-    dof_acc = -2.5e-7
-    action_rate = -0.01           # 新增
-    feet_air_time = 1.0           # 新增
-```
-
-### 调参常见问题
-
-**问题 1：狗子"抽搐"**
-
-**症状**：关节快速小幅振荡
-
-**排查**：
-
-```python
-# 1. 加大 action_rate 权重
-action_rate = -0.05  # 原来是 -0.01
-
-# 2. 减小 doe_acc
-doe_acc = -2.5e-6  # 原来是 -2.5e-7（绝对值更大 = 惩罚更强）
-```
-
-**问题 2：狗子"僵直"**
-
-**症状**：关节保持不动，狗子像一根棍子
-
-**排查**：
-
-```python
-# 1. 加大 entropy 权重
-entropy_coef = 0.05  # 原来是 0.01
-
-# 2. 减小 action_rate 权重
-action_rate = 0.0  # 不再惩罚
-```
-
-**问题 3：狗子"偏航"**
-
-**症状**：直线前进时偏到一边
-
-**排查**：
-
-```python
-# 1. 检查 IMU 校准
-# 2. 加大 ang_vel 跟踪
-tracking_ang_vel = 1.0  # 原来是 0.5
-# 3. 检查初始 yaw 范围
-init_yaw_range = 0.1  # 原来是 0.3
-```
-
----
-
-## 5.4.3 Sim2Real 调优
-
-**Sim2Real**（仿真到真机迁移）是 RL 在机器人领域**最难**的环节。
-
-### Sim2Real 三大 Gap
-
-**1. 物理参数 Gap**
-
-| 参数 | 仿真 | 真机 |
-|------|------|------|
-| 关节摩擦 | 0 | 0.1-0.5 Nm |
-| 摩擦系数 | 1.0 | 0.5-1.5（因表面）|
-| 质量 | 准确 | ±5% |
-| COM 位置 | 准确 | ±2cm |
-| 电机响应 | 理想 | 滞后 1-5ms |
-
-**2. 观测 Gap**
-
-| 观测 | 仿真 | 真机 |
-|------|------|------|
-| 关节位置 | 准确 | ±0.01 rad 噪声 |
-| 关节速度 | 准确 | 差分噪声大 |
-| IMU | 完美 | 漂移、噪声 |
-| 时间戳 | 准确 | 抖动 |
-
-**3. 执行 Gap**
-
-| 执行 | 仿真 | 真机 |
-|------|------|------|
-| 延迟 | 0 | 5-30 ms |
-| 力矩 | 完美 | 限制、饱和 |
-| 速度 | 无限 | 限制 |
-| 摩擦 | 0 | 有 |
-
-### Sim2Real 解决方案
-
-**1. 域随机化**
-
-见 5.1.5——核心手段
-
-**2. 系统辨识**
-
-**测量真机参数**：
-
-```python
-# 1. 测量 base 质量
-mass = base_link.mass_kg  # 称重
-
-# 2. 测量电机参数
-# 用电机数据手册或实测
-
-# 3. 测量 IMU 零偏
-def calibrate_imu(imu, n_samples=1000):
-    """校准 IMU 零偏"""
-    gyro_sum = np.zeros(3)
-    accel_sum = np.zeros(3)
-    for _ in range(n_samples):
-        imu_data = imu.read()
-        gyro_sum += imu_data['gyro']
-        accel_sum += imu_data['accel']
-    return {
-        'gyro_bias': gyro_sum / n_samples,
-        'accel_bias': accel_sum / n_samples
-    }
-```
-
-**3. 仿真标定**
-
-**让仿真和真机**尽量一致**：
-
-```python
-# 1. 修改 URDF 的质量
-# OpenDoge.urdf
-<link name="base_link">
-    <inertial>
-        <mass value="1.2"/>  <!-- 真实称重 -->
-        <inertia ixx="0.005" ixy="0" ixz="0" 
-                 iyy="0.010" iyz="0" izz="0.008"/>
-    </inertial>
-</link>
-
-# 2. 修改 PD 增益（电机的实际 Kp/Kd）
-# 训练时用真实电机的 Kp/Kd
-# 不是用太大的值（仿真里没事，真机会抖）
-
-# 3. 加 action 噪声
-self.action_noise = 0.01  # 训练时加 ±0.01 弧度噪声
-```
-
-**4. 部署调优**
-
-**第一次部署**——先小步前进：
-
-```python
-# 速度限制
-max_lin_vel = 0.3  # 真机限速，仿真不限
-max_ang_vel = 0.5
-
-# 限位限制
-joint_pos_safety = [
-    (-0.5, 1.0),  # 关节 0
-    (-0.5, 1.0),  # 关节 1
-    # ...
-]
-
-# 安全检查
-if base_height < 0.05:  # 摔倒了
-    robot.emergency_stop()
-```
-
-### 真实部署经验
-
-**症状 1：真机一启动就抖**
-
-**原因**：
-
-- 关节零位不对齐
-- PD 增益过大
-- IMU 没校准
-
-**排查**：
-
-```python
-# 1. 校准关节零位
-# 把狗子放成"标定姿态"（按手册）
-# 记录每个关节的编码器值
-# 写入 URDF
-
-# 2. 减小 PD 增益
-kp = 8.0  # 原来是 12.0
-kd = 0.3  # 原来是 0.5
-```
-
-**症状 2：走路时抽搐**
-
-**原因**：策略在仿真里学到的动作太剧烈
-
-**排查**：
-
-```python
-# 减小 action_scale
-action_scale = 0.20  # 原来是 0.30
-
-# 或重新训练：减小训练时的动作方差
-```
-
-**症状 3：上斜坡就倒**
-
-**原因**：摩擦系数不对
-
-**排查**：
-
-```python
-# 在训练时把 friction_range 扩大
-friction_range = [0.3, 1.5]  # 原来是 [0.5, 1.25]
-```
-
----
-
-## 5.4.4 ONNX 导出
-
-**ONNX** 是 OpenDoge V1.0 部署的**唯一**路径——RL 训练 → ONNX → C++ 部署。
-
-### ONNX 导出流程
-
-```python
-# scripts/export_onnx.py
-import torch
-import onnx
-
-def export_onnx(policy, output_path, obs_dim, hidden_state_dim=256, cell_state_dim=256):
-    """导出 ONNX 模型"""
-    
-    # 1. 设置为评估模式
-    policy.eval()
-    
-    # 2. 准备 dummy 输入
-    dummy_obs = torch.zeros(1, obs_dim)
-    dummy_hidden = torch.zeros(1, hidden_state_dim)
-    dummy_cell = torch.zeros(1, cell_state_dim)
-    
-    # 3. 导出
-    torch.onnx.export(
-        policy,
-        (dummy_obs, dummy_hidden, dummy_cell),
-        output_path,
-        opset_version=11,
-        input_names=['obs', 'hidden_in', 'cell_in'],
-        output_names=['action', 'hidden_out', 'cell_out'],
-        dynamic_axes={
-            'obs': {0: 'batch'},
-            'hidden_in': {0: 'batch'},
-            'cell_in': {0: 'batch'},
-            'action': {0: 'batch'},
-            'hidden_out': {0: 'batch'},
-            'cell_out': {0: 'batch'},
-        }
-    )
-    
-    # 4. 验证
-    onnx_model = onnx.load(output_path)
-    onnx.checker.check_model(onnx_model)
-    print(f"ONNX exported to {output_path}")
-
-# 使用
-export_onnx(
-    policy=trained_policy,
-    output_path="onnx/opendoge_9000.onnx",
-    obs_dim=45,
-)
-```
-
-### ONNX 验证
-
-```python
-def verify_onnx(onnx_path, torch_model, obs_dim):
-    """验证 ONNX 和 PyTorch 输出一致"""
-    import onnxruntime as ort
-    import numpy as np
-    
-    # 加载 ONNX
-    sess = ort.InferenceSession(onnx_path)
-    
-    # 准备输入
-    test_obs = np.random.randn(1, obs_dim).astype(np.float32)
-    test_hidden = np.zeros((1, 256), dtype=np.float32)
-    test_cell = np.zeros((1, 256), dtype=np.float32)
-    
-    # PyTorch 推理
-    with torch.no_grad():
-        torch_out = torch_model(
-            torch.from_numpy(test_obs),
-            torch.from_numpy(test_hidden),
-            torch.from_numpy(test_cell),
-        )
-    
-    # ONNX 推理
-    onnx_out = sess.run(
-        ['action', 'hidden_out', 'cell_out'],
-        {
-            'obs': test_obs,
-            'hidden_in': test_hidden,
-            'cell_in': test_cell,
-        }
-    )
-    
-    # 对比
-    np.testing.assert_allclose(
-        torch_out[0].numpy(), onnx_out[0], rtol=1e-3
-    )
-    print("✓ ONNX output matches PyTorch")
-```
-
----
-
-## 5.4.5 部署到实机
-
-### 完整部署流程
-
-**1. 硬件准备**
-
-```
-[ ] 检查电池电量（> 50%）
-[ ] 检查电机连接（CAN 总线）
-[ ] 检查 IMU 连接
-[ ] 检查急停按钮
-[ ] 检查所有螺丝紧固
-[ ] 把狗子放平稳
-```
-
-**2. 软件部署**
+每个目录都有 `baseline.json`、`model.pt`、`policy.onnx`。
 
 ```bash
-# 1. 复制 ONNX 到部署机器
-scp onnx/opendoge_9000.onnx robot@opendoge:/home/robot/policy/
-
-# 2. SSH 到部署机器
-ssh robot@opendoge
-
-# 3. 启动部署
-cd /home/robot/OpenDoge_deploy
-POLICY_PATH=policy/opendoge_9000.onnx ./scripts/start_robot.sh policy
+uv run baseline-play opendoge flat --device cuda:0 --num-envs 1
+uv run baseline-play opendoge rough --device cuda:0 --num-envs 1 --no-terminations True
+uv run baseline-play opendoge getup --device cuda:0 --num-envs 1
+uv run baseline-play opendoge skills --num-envs 16
 ```
 
-**3. 启动序列**
-
-```python
-# 部署流程（伪代码）
-class RobotDeployment:
-    def __init__(self):
-        self.policy = load_onnx(POLICY_PATH)
-        self.state_estimator = StateEstimatorEKF()
-        self.controller = OpenDogeController()
-    
-    def run(self):
-        # 1. 初始化
-        self.init_hardware()
-        # 电机使能
-        self.enable_motors()
-        # IMU 校准
-        self.calibrate_imu()
-        
-        # 2. 站立
-        for i in range(100):  # 2 秒
-            target_angles = DEFAULT_JOINT_ANGLES
-            self.send_to_motors(target_angles)
-            time.sleep(0.02)
-        
-        # 3. 进入策略
-        self.running = True
-        self.policy_thread = Thread(target=self.policy_loop)
-        self.policy_thread.start()
-    
-    def policy_loop(self):
-        while self.running:
-            # 1. 读 IMU
-            imu_data = self.read_imu()
-            
-            # 2. 读关节编码器
-            joint_pos, joint_vel = self.read_encoders()
-            
-            # 3. 状态估计
-            state = self.state_estimator.update(imu_data, joint_pos)
-            
-            # 4. 构造观测
-            obs = self.build_observation(state, joint_pos, joint_vel)
-            
-            # 5. 策略推理
-            action, hidden, cell = self.policy(obs, hidden, cell)
-            
-            # 6. 转换成目标关节角
-            target_joint_pos = DEFAULT_JOINT_ANGLES + action * ACTION_SCALE
-            
-            # 7. 发送电机
-            self.send_to_motors(target_joint_pos)
-            
-            # 8. 安全检查
-            if self.check_safety():
-                self.emergency_stop()
-                break
-            
-            time.sleep(0.02)  # 50 Hz
-    
-    def emergency_stop(self):
-        self.running = False
-        self.disable_motors()
-        print("EMERGENCY STOPPED")
-```
-
-### 安全检查清单
-
-```python
-def check_safety(self):
-    """安全检查"""
-    state = self.state_estimator.get_state()
-    
-    # 1. base 高度检查
-    if state['position'][2] < 0.05:  # < 5cm
-        print("Base too low")
-        return True
-    
-    # 2. 姿态检查
-    roll, pitch, _ = state['orientation']
-    if abs(roll) > 0.7 or abs(pitch) > 0.7:  # > 40°
-        print("Attitude too large")
-        return True
-    
-    # 3. 速度检查
-    if np.abs(state['velocity']).max() > 5.0:  # > 5 m/s
-        print("Velocity too high")
-        return True
-    
-    # 4. 关节位置检查
-    if (np.abs(self.joint_pos) > 3.0).any():  # 关节角超限
-        print("Joint out of range")
-        return True
-    
-    return False
-```
+Viser 会在浏览器里打开回放界面；多技能任务可以给不同环境分配不同技能。
 
 ---
 
-## 5.4.6 常见问题排查
-
-### Q1：ONNX 导出失败
-
-**原因**：PyTorch 版本不对 / 自定义算子不支持
-
-**排查**：
-
-```python
-# 1. 检查 PyTorch 版本
-print(torch.__version__)  # 应该是 2.0+
-
-# 2. 检查 opset
-# OpenDoge V1.0 用 opset=11（兼容性好）
-
-# 3. 用 TorchScript 中间格式
-traced = torch.jit.trace(policy, (obs, hidden, cell))
-traced.save("policy.pt")
-```
-
-### Q2：ONNX 部署输出不对
-
-**原因**：
-
-- 输入归一化不一致
-- hidden state 初始化不对
-- 训练和部署的 obs_scales 不同
-
-**排查**：
-
-```python
-# 1. 检查 obs 范围
-print("obs range:", obs.min(), obs.max())
-
-# 2. 检查 hidden state 范围
-print("hidden range:", hidden.min(), hidden.max())
-
-# 3. 对比 ONNX 和 PyTorch 输出（见 5.4.4）
-```
-
-### Q3：真机反应迟钝
-
-**原因**：
-
-- 推理延迟太大
-- 通信延迟
-- 控制器延迟
-
-**排查**：
+## 5.4.3 训练、回放与导出
 
 ```bash
-# 1. 检查 ONNX 推理时间
-time python inference_test.py  # 应该 < 5ms
+# 平地速度跟踪
+uv run train LainLab-OpenDoge-Flat --env.scene.num-envs 4096
 
-# 2. 检查 CAN 通信频率
-# 用示波器或 CAN 分析仪
-# 应该 50-100 Hz
+# 其他单技能
+uv run train LainLab-OpenDoge-Getup      --env.scene.num-envs 4096
+uv run train LainLab-OpenDoge-Handstand  --env.scene.num-envs 4096
+uv run train LainLab-OpenDoge-Jump       --env.scene.num-envs 4096
+uv run train LainLab-OpenDoge-Skills-Flat --env.scene.num-envs 4096
 
-# 3. 检查 PD 控制频率
-# 应该 1000-10000 Hz
+# 回放 checkpoint
+uv run play LainLab-OpenDoge-Flat \
+  --checkpoint-file logs/.../model_1000.pt
+
+# 导出 ONNX
+uv run opendoge-export LainLab-OpenDoge-Flat \
+  --checkpoint <ckpt> --output policy.onnx
 ```
 
-### Q4：狗子突然停止响应
+**训练预算参考**（来自仓库实验记录，4096 环境）：
 
-**原因**：
+| 任务 | 迭代 | 用时（量级） |
+|------|------|--------------|
+| 倒立 | 约 1200 迭代收敛；满预算 5000 | 13 分钟 → 约 57 分钟 |
+| 跳跃 | 满预算 4000–5000 | 约 35–65 分钟 |
+| 行为克隆（4 技能） | 30 epoch | 约 7 分钟 |
 
-- 看门狗超时
-- 急停触发
-- 通信中断
+具体时间取决于 GPU、CPU 和 `num_envs`；以实际日志为准。
 
-**排查**：
+<Callout title="先跑 baseline，再训练" type="idea">
+  `baseline-play` 能直接验证环境、Viser 和策略回放链路。先看到狗子走，再花时间训练，
+  比一上来改奖励函数更高效。
+</Callout>
 
-```python
-# 1. 看日志
-grep "watchdog" /var/log/opendoge.log
+---
 
-# 2. 检查电池
-# 3. 检查 CAN 线
-# 4. 重新启动
+## 5.4.4 奖励与调参
+
+### 调参顺序
+
+```text
+1. 任务奖励（速度跟踪 / 起身 / 跳跃目标）
+2. 姿态、高度、能量正则
+3. 步态/接触/动作平滑
+4. 终止条件与课程
 ```
 
-### Q5：步态在真机表现差
+**单一变量法**：每次只改一项，记录 `Episode_Reward/*`、`Episode_Length`、速度误差、摔倒率。
 
-**原因**：Sim2Real gap
+**消融法**：关掉某一项奖励，确认它是否真的在起作用。
 
-**完整排查流程**：
+### 常见问题
 
+| 现象 | 可能原因 | 处理 |
+|------|----------|------|
+| 关节高频振荡 | `action_rate` 惩罚不足、Kd 太低、观测延迟 | 加动作平滑、检查 Kd、看 Sim2Sim 延迟 |
+| 狗子僵直 | 动作惩罚过强、entropy 太低 | 降低 `action_rate`、提高 entropy |
+| 直线跑偏 | yaw 跟踪弱、IMU 零偏、腿部不对称 | 加 ang_vel 跟踪、校准 IMU、检查关节符号 |
+| 跳跃变成连续弹跳 | 腾空奖励没有窗口/闸门 | 加相位窗口与每周期一次飞行闸门 |
+| 多技能互相拉扯 | 共享主干、单一 critic | per-skill head 或分技能归一化（仍在研究） |
+| BC 后技能退化 | 专家组合/数据分布问题 | 按切换矩阵挑专家，而不是只看单技能分数 |
+
+### 多技能与行为克隆
+
+`LainLab-OpenDoge-Skills-Flat` 的交付策略是**行为克隆**，不是 PPO 微调：
+
+- 四个专家各采约 102 万条转移；
+- 学生观测 57 维（48 共享 + 3 jump twist + 4 skill one-hot + 2 phase）；
+- 切换矩阵非对角平均约 0.94（参考协议）；
+- PPO 微调没有超过 BC，暂未采用。
+
+<Callout title="57 维策略不能直接上 48 维运行时" type="warn">
+  实机部署只支持 48 维观测。多技能策略要么蒸馏回 48 维单策略、要么扩展部署观测、
+  要么运行时按技能切换多个 48 维策略。三条路线都还在计划中。
+</Callout>
+
+---
+
+## 5.4.5 Sim2Real：从 ONNX 到实机
+
+### 先对齐契约
+
+| 项目 | 训练 / 仿真 | 实机部署 |
+|------|-------------|----------|
+| 观测 | 48 维 | 48 维 |
+| 动作 | 12 维 | 12 维 |
+| 默认姿态 | `(0, 0.8, -1.6)` × 4 | 同左 |
+| 关节符号 | 训练约定 | `kJointSign` 映射 |
+| `Kp` | 12 | 12 |
+| `Kd` | 0.5 | 0.8（抑制振动） |
+| `action_scale` | 0.25 | 0.25 |
+| 推理频率 | 100 Hz | 100 Hz |
+| 目标 / CAN | 200 Hz | 200 Hz |
+| 线速度 | 仿真真值 | `zero / command / imu` 近似 |
+
+**只要有一项不一致，策略就可能「仿真能走、实机发抖」。**
+
+### 三步验证
+
+```bash
+# 1. Sim2Sim：复现 C++ 控制回路
+python3 sim2sim/deploy_mujoco.py \
+  --mode rl --policy policy/opendoge_flat.onnx
+
+# 2. 实机阻尼 / 低增益
+./scripts/start_robot.sh verify
+./scripts/start_robot.sh damping
+./scripts/start_robot.sh low-gain
+
+# 3. 实机策略
+POLICY_PATH=policy/opendoge_flat.onnx ./scripts/start_robot.sh policy
 ```
-1. Sim2Sim 验证（仿真器之间）
-   - Mujoco 仿真器复现 Isaac Gym 行为
-   - 验证 ONNX 模型正确性
-   - 验证观察/动作归一化一致
 
-2. 参数对齐
-   - Kp/Kd 一致
-   - action_scale 一致
-   - 关节零位一致
-   - base 高度一致
+**首次上电必须悬挂或抬离地面**，确认急停、关节限位、力矩限幅、CAN watchdog 都有效。
 
-3. 域随机化
-   - 增加物理参数随机化
-   - 增加观测噪声
-   - 增加外部扰动
+### Sim2Real 常见 Gap
 
-4. 微调
-   - 在真机收集数据
-   - 继续训练
-   - 重新导出 ONNX
+| Gap | 表现 | 处理 |
+|-----|------|------|
+| 执行器 | 实机响应滞后、力矩饱和 | 对齐 Kp/Kd、力矩限幅、执行器建模 |
+| 观测 | IMU 噪声、关节速度差分噪声 | 低通、staleness 检查、域随机化 |
+| 时序 | CAN burst 丢包、观测年龄大 | 200 Hz 控制、反馈补扫、推理前 drain |
+| 状态估计 | 无真实线速度 | `lin_vel_source=command` / zero，训练时加噪声 |
+| 机械 | 零位/方向/减速比误差 | 单电机 → 单腿 → 整机标定 |
+
+---
+
+## 5.4.6 部署检查清单
+
+```text
+[ ] 48 维 ONNX（不是旧 49 维）
+[ ] 默认姿态 / 关节符号 / action_scale 与训练一致
+[ ] 12 个电机 direction / offset / reduction 已标定
+[ ] can0–can3 1 Mbps、经典 CAN、无 vcan 冲突
+[ ] IMU 921600，状态文件时间戳在更新
+[ ] 手柄命令文件 active/estop 行为正确
+[ ] Kd 实机 0.8，力矩限幅从保守值开始
+[ ] 急停、CAN watchdog、阻尼退出有效
+[ ] 先 dry → damping → low-gain → policy
 ```
 
 ---
 
-## 5.4.7 实战时间表
+## 5.4.7 已知限制
 
-**OpenDoge V1.0 学员完整时间线**（4 周）：
-
-| 周 | 任务 | 产出 |
-|----|------|------|
-| 第 1 周 | 环境搭建 | RTX 4090 + Isaac Gym + OpenDoge_train |
-| 第 1 周 | 跑通 baseline | 第一次成功训练 |
-| 第 2 周 | 调奖励函数 | 狗子稳定走路 |
-| 第 2 周 | 加域随机化 | 适应多种地形 |
-| 第 3 周 | 训练更长时间 | 5000+ 迭代 |
-| 第 3 周 | ONNX 导出 + 验证 | ONNX 文件 + Sim2Sim 通过 |
-| 第 4 周 | Sim2Real 部署 | 首次站立 |
-| 第 4 周 | 真机调优 | 稳定行走 |
-
-**实际学员反馈**：
-
-- 70% 在第 2 周奖励函数调参卡住
-- 20% 在第 4 周真机部署遇到电机或 IMU 问题
-- 10% 一路顺利
-
----
-
-## 5.4.8 资源推荐
-
-**OpenDoge V1.0 学员必读**：
-
-| 资源 | 内容 | 优先级 |
-|------|------|--------|
-| HIMLoco 论文 | 训练栈 | ⭐⭐⭐ |
-| Isaac Gym 文档 | 仿真器 | ⭐⭐⭐ |
-| rsl_rl 文档 | PPO 实现 | ⭐⭐⭐ |
-| RealSense 文档 | 视觉 | ⭐⭐ |
-| ONNX 文档 | 部署 | ⭐⭐ |
-
-**调试工具**：
-
-- `TensorBoard`——训练监控
-- `VSCode`——代码调试
-- `rqt_graph`——ROS2 调试
-- `realsense-viewer`——相机调试
-- `CUDA-Samples`——GPU 调试
-
-**部署参考**：
-
-- `OpenDoge_deploy` 仓库
-- `unitree_ros2`（宇树参考）
-- `legged_gym`（参考实现）
-
----
-
-## 5.4.9 进阶：商业级部署
-
-**真正的商业机器人公司做哪些额外的事**：
-
-1. **完整的安全设计**
-
-```
-- 多层安全保护（硬件 + 软件 + 监督）
-- 看门狗
-- 故障检测
-- 紧急停止
-- 操作员监控
-```
-
-2. **OTA 更新**
-
-```
-- 模型远程更新
-- 配置文件远程更新
-- A/B 测试
-- 回滚机制
-```
-
-3. **数据收集与持续学习**
-
-```
-- 真机运行数据回传
-- 持续训练
-- 性能监控
-- 自动回滚性能下降的版本
-```
-
-4. **生产质量控制**
-
-```
-- 自动化测试
-- 性能基准
-- 老化测试
-- 跌落测试
-```
-
-**OpenDoge V1.0 是研究/学习平台**——上面这些是 V2.0+ 的目标。
+- **实机 RL 行走仍在调试**：高频振荡、CAN 反馈时序、IMU 噪声；
+- **没有视觉与状态估计**：`base_lin_vel` 用近似，视觉在路线图中；
+- **多技能 57 维不能直接部署**：需要蒸馏或扩展运行时；
+- **旧 49 维策略不兼容**；
+- **完整 BOM / 装配文档尚未发布**。
 
 ---
 
 ## 本章小结
 
-这一章我们深入了训练调优与部署：
+1. **训练主线**——mjlab 1.6 + RSL-RL PPO，`uv run train` / `baseline-play` / `opendoge-export`；
+2. **任务与 baseline**——6 个任务、4 个可直接回放的 baseline；
+3. **多技能**——BC 交付，57 维，切换矩阵约 0.94，但不能直接上 48 维实机；
+4. **Sim2Real**——先 Sim2Sim，再 dry/damping/low-gain/policy，严格对齐 48 维契约；
+5. **当前瓶颈**——实机行走稳定性，不是缺模型或缺算法。
 
-1. **训练加速**——硬件配置、Isaac Gym 配置、多 GPU
-2. **奖励调参**——顺序法、单一变量、消融法
-3. **Sim2Real 调优**——3 大 gap + 4 种方案
-4. **ONNX 导出**——完整代码 + 验证
-5. **实机部署**——启动序列、安全检查
-6. **常见问题**——5 个 Q&A
-7. **实战时间表**——4 周完整时间线
-8. **资源推荐**——必读 + 调试工具
-9. **商业级部署**——安全、OTA、持续学习、QC
-
-**第五章（AI 篇）4 篇全部写完**。下一章 [第六章 实战项目](/docs/06-projects) 我们会进入项目实战——4 个完整项目（基础行走 → 避障 → 爬楼 → 综合项目）。
+**AI 篇到这里结束。** 接下来可以回到 [学习路线](/docs/01-quick-start/learning-path) 选择实战方向，或从 [强化学习基础](/docs/05-ai/reinforcement-learning) 重新过一遍训练流程。

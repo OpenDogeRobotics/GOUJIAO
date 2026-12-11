@@ -1,4 +1,4 @@
-import { source } from '@/lib/source';
+﻿import { source } from '@/lib/source';
 import { DocsLayout } from 'fumadocs-ui/layouts/docs';
 import { baseOptions } from '@/lib/layout.shared';
 import { AISearch, AISearchPanel, AISearchTrigger } from '@/components/ai/search';
@@ -16,15 +16,15 @@ export default function Layout({ children }: LayoutProps<'/docs'>) {
           className={cn(
             buttonVariants({
               variant: 'secondary',
-              className: 'text-fd-muted-foreground rounded-2xl',
+              className:
+                'rounded-none border border-fd-border bg-fd-background text-fd-foreground shadow-none hover:bg-fd-muted',
             }),
           )}
         >
           <MessageCircleIcon className="size-4.5" />
-          Ask AI
+          AI 问答
         </AISearchTrigger>
       </AISearch>
-
 
       {children}
     </DocsLayout>

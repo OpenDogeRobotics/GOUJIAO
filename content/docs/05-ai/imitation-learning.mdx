@@ -33,7 +33,7 @@ description: 行为克隆、DAgger、运动模仿——从示范数据中学习
 - **行为多样**——可以学多种步态
 - **安全性高**——示范数据是"专家行为"
 
-**OpenDoge V2.0 方向**——BeyondMimic 风格，用扩散策略做运动模仿。
+**OpenDoge 后续方向**——BeyondMimic 风格，用扩散策略做运动模仿；当前主线仍是 BC / DAgger。
 
 ---
 
@@ -65,7 +65,7 @@ description: 行为克隆、DAgger、运动模仿——从示范数据中学习
 **BC 的损失函数**：
 
 $$
-L^{'{'}BC{'}'}(\theta) = \mathbb{'{'}E{'}'}_{'{'}(s, a) \sim D{'}'} \left[ \left\| \pi_\theta(s) - a \right\|^2 \right]
+L^{BC}(\theta) = \mathbb{E}_{(s, a) \sim D} \left[ \left\| \pi_\theta(s) - a \right\|^2 \right]
 $$
 
 **BC 实现**：
@@ -108,7 +108,7 @@ def train_bc(policy, dataloader, num_epochs=100):
 
 ### BC 的致命问题：协变量偏移
 
-**问题**：训练时看到的状态分布 $d^{'{'}\pi_E{'}'}(s)$ 和部署时实际的状态分布 $d^{'{'}\pi_\theta{'}'}(s)$ **不一样**。
+**问题**：训练时看到的状态分布 $d^{\pi_E}(s)$ 和部署时实际的状态分布 $d^{\pi_\theta}(s)$ **不一样**。
 
 **为什么会这样**：
 
@@ -153,7 +153,7 @@ for iteration = 1, 2, ...:
 **关键点**：
 
 - 策略访问的状态被专家标注
-- 数据分布 $d^{'{'}\pi_\theta{'}'}(s)$ 越来越接近 $d^{'{'}\pi_E{'}'}(s)$
+- 数据分布 $d^{\pi_\theta}(s)$ 越来越接近 $d^{\pi_E}(s)$
 - 偏移问题缓解
 
 **DAgger 局限**：
@@ -463,29 +463,38 @@ class DiffusionPolicy(nn.Module):
 
 ---
 
-## 5.2.7 OpenDoge V2.0 规划：BeyondMimic 集成
+## 5.2.7 OpenDoge 的模仿学习现状
 
-**V1.0 → V2.0 路线图**：
+OpenDoge V1.1 已经把模仿学习工具链接进了 `OpenDoge_train`：
 
+```text
+src/toolchain/
+  calibrate.py   ← 目标标定
+  collect.py     ← 专家数据采集
+  bc.py          ← 行为克隆
+  dagger.py      ← DAgger
+  export.py      ← ONNX 导出
 ```
-V1.0: HIMLoco + PPO + LSTM
-       基础 RL 训练，无需示范数据
-       ↓
-V1.5: HIMLoco + BC 预训练
-       用 MoCap 数据做 BC 预训练，再 RL 微调
-       ↓
-V2.0: BeyondMimic 风格 + 扩散策略
-       完全运动模仿，绕过奖励函数设计
-       ↓
-V2.5: 多模态融合
-       融合 RL + 模仿学习 + 视觉
-```
+
+**已经落地的例子：单策略多技能 `LainLab-OpenDoge-Skills-Flat`**
+
+- 四个专家：walk / getup / handstand / jump；
+- 每个技能采约 102 万条转移；
+- 用 BC 训练一个 57 维观测、12 维动作的学生策略；
+- 切换矩阵非对角平均约 0.94（参考协议）。
+
+**当前结论**：
+
+- BC 单独就能把四个技能做出来，且不输专家；
+- PPO 微调没有超过 BC，暂未采用；
+- per-skill head 等架构方案仍在实验，逐技能略好但切换变差；
+- 57 维多技能策略**不能直接部署**到 48 维实机运行时，需要蒸馏或扩展。
 
 **学员建议**：
 
-- **入门**——先学 V1.0 跑通 RL
-- **进阶**——看 BeyondMimic 论文
-- **研究**——尝试集成到 V1.0
+- **入门**——先跑通 `baseline-play` 和 `uv run train`；
+- **进阶**——看 `docs/opendoge_multiskill.md`，理解 BC/DAgger 与切换矩阵；
+- **研究**——尝试 BeyondMimic 风格的运动模仿，但要先解决 57→48 维部署问题。
 
 ---
 
@@ -502,9 +511,9 @@ V2.5: 多模态融合
 
 **OpenDoge 推荐**：
 
-- **入门**——RL（HIMLoco）
-- **进阶**——RL + BC 预训练
-- **研究**——运动模仿（BeyondMimic）
+- **入门**——RL（mjlab + RSL-RL）
+- **进阶**——RL + BC / DAgger 预训练
+- **研究**——运动模仿（BeyondMimic）与多技能蒸馏
 
 ---
 
@@ -515,7 +524,7 @@ V2.5: 多模态融合
 def train_motion_imitation(
     policy, 
     motion_dataset,  # MoCap 数据
-    env,             # Isaac Gym 环境
+    env,             # mjlab / MuJoCo 环境
     num_iterations=10000,
 ):
     """运动模仿训练"""
@@ -635,7 +644,7 @@ for k in data.keys():
 
 ## 5.2.11 资源推荐
 
-**OpenDoge V2.0 学员推荐阅读**：
+**模仿学习方向推荐阅读**：
 
 | 资源 | 内容 | 优先级 |
 |------|------|--------|
@@ -661,7 +670,7 @@ for k in data.keys():
 3. **运动模仿**——MoCap + 跟踪奖励
 4. **BeyondMimic**——扩散策略，最新进展
 5. **实际挑战**——数据不足、对齐、不可行、漂移
-6. **OpenDoge V2.0 路线图**——RL → RL+BC → 运动模仿
+6. **OpenDoge 模仿学习现状**——BC/DAgger、多技能与 57→48 维部署边界
 7. **BC vs RL 对比**——各有优劣
 8. **完整训练循环**——可运行代码
 9. **5 个常见问题**——loss 不降、性能差、推理慢、数据读取

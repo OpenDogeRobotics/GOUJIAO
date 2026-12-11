@@ -2,8 +2,160 @@
 @import 'fumadocs-ui/css/neutral.css';
 @import 'fumadocs-ui/css/preset.css';
 
+/* ==========================================================================
+   GOJIAO · IBM Carbon 主题
+   白 / Gray 10 / Gray 100 分层、单一 IBM 蓝、0 圆角、8px 栅格、
+   IBM Plex 三字重（300 / 400 / 600）。深浅两套令牌同时驱动文档与首页。
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  --gj-bg: #ffffff;
+  --gj-surface: #f4f4f4;
+  --gj-surface-2: #e8e8e8;
+  --gj-surface-3: #e0e0e0;
+  --gj-panel: #ffffff;
+  --gj-panel-head: #f4f4f4;
+  --gj-fg: #161616;
+  --gj-fg-2: #525252;
+  --gj-muted: #6f6f6f;
+  --gj-meta: #8d8d8d;
+  --gj-border: #e0e0e0;
+  --gj-border-strong: #c6c6c6;
+  --gj-accent: #0f62fe;
+  --gj-accent-hover: #0043ce;
+  --gj-btn-bg: #0f62fe;
+  --gj-btn-hover: #0353e9;
+  --gj-btn-active: #002d9c;
+  --gj-on-accent: #ffffff;
+  --gj-accent-soft: #edf5ff;
+  --gj-success: #0e6027;
+  --gj-warn: #8e6a00;
+  --gj-danger: #a2191f;
+  --gj-code-bg: #161616;
+  --gj-code-bar: #262626;
+  --gj-code-line: #393939;
+  --gj-code-fg: #f4f4f4;
+  --gj-focus: #0f62fe;
+  --gj-nav-bg: rgba(255, 255, 255, 0.92);
+  --gj-hover: #f4f4f4;
+  --gj-grid-line: rgba(22, 22, 22, 0.055);
+  --gj-glow: rgba(15, 98, 254, 0.055);
+
+  --font-sans: var(--font-plex-sans), 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: var(--font-plex-mono), 'SFMono-Regular', Menlo, Consolas,
+    'Microsoft YaHei', monospace;
+
+  /* Fumadocs 调色板 */
+  --color-fd-background: var(--gj-bg);
+  --color-fd-foreground: var(--gj-fg);
+  --color-fd-muted: var(--gj-surface);
+  --color-fd-muted-foreground: var(--gj-fg-2);
+  --color-fd-popover: var(--gj-bg);
+  --color-fd-popover-foreground: var(--gj-fg);
+  --color-fd-card: var(--gj-panel);
+  --color-fd-card-foreground: var(--gj-fg);
+  --color-fd-border: var(--gj-border);
+  --color-fd-primary: var(--gj-btn-bg);
+  --color-fd-primary-foreground: var(--gj-on-accent);
+  --color-fd-secondary: var(--gj-surface);
+  --color-fd-secondary-foreground: var(--gj-fg);
+  --color-fd-accent: var(--gj-accent-soft);
+  --color-fd-accent-foreground: var(--gj-fg);
+  --color-fd-ring: var(--gj-focus);
+  --color-fd-overlay: rgba(22, 22, 22, 0.55);
+}
+
+.dark {
+  color-scheme: dark;
+
+  --gj-bg: #161616;
+  --gj-surface: #262626;
+  --gj-surface-2: #333333;
+  --gj-surface-3: #393939;
+  --gj-panel: #1c1c1c;
+  --gj-panel-head: #262626;
+  --gj-fg: #f4f4f4;
+  --gj-fg-2: #c6c6c6;
+  --gj-muted: #a8a8a8;
+  --gj-meta: #8d8d8d;
+  --gj-border: #393939;
+  --gj-border-strong: #525252;
+  --gj-accent: #78a9ff;
+  --gj-accent-hover: #a6c8ff;
+  --gj-btn-bg: #0f62fe;
+  --gj-btn-hover: #0353e9;
+  --gj-btn-active: #002d9c;
+  --gj-on-accent: #ffffff;
+  --gj-accent-soft: rgba(120, 169, 255, 0.14);
+  --gj-success: #42be65;
+  --gj-warn: #f1c21b;
+  --gj-danger: #fa4d56;
+  --gj-code-bg: #1c1c1c;
+  --gj-code-bar: #262626;
+  --gj-code-line: #393939;
+  --gj-code-fg: #f4f4f4;
+  --gj-focus: #78a9ff;
+  --gj-nav-bg: rgba(22, 22, 22, 0.92);
+  --gj-hover: #262626;
+  --gj-grid-line: rgba(244, 244, 244, 0.055);
+  --gj-glow: rgba(120, 169, 255, 0.085);
+
+  --color-fd-background: var(--gj-bg);
+  --color-fd-foreground: var(--gj-fg);
+  --color-fd-muted: var(--gj-surface);
+  --color-fd-muted-foreground: var(--gj-fg-2);
+  --color-fd-popover: var(--gj-bg);
+  --color-fd-popover-foreground: var(--gj-fg);
+  --color-fd-card: var(--gj-panel);
+  --color-fd-card-foreground: var(--gj-fg);
+  --color-fd-border: var(--gj-border);
+  --color-fd-primary: var(--gj-btn-bg);
+  --color-fd-primary-foreground: var(--gj-on-accent);
+  --color-fd-secondary: var(--gj-surface);
+  --color-fd-secondary-foreground: var(--gj-fg);
+  --color-fd-accent: var(--gj-accent-soft);
+  --color-fd-accent-foreground: var(--gj-fg);
+  --color-fd-ring: var(--gj-focus);
+  --color-fd-overlay: rgba(0, 0, 0, 0.65);
+}
+
+/* 首页语义色映射为 Tailwind 工具类 */
+@theme inline {
+  --color-home-bg: var(--gj-bg);
+  --color-home-fg: var(--gj-fg);
+  --color-home-soft: var(--gj-fg-2);
+  --color-home-muted: var(--gj-muted);
+  --color-home-faint: var(--gj-meta);
+  --color-home-line: var(--gj-border);
+  --color-home-line-strong: var(--gj-border-strong);
+  --color-home-surface: var(--gj-surface);
+  --color-home-panel: var(--gj-panel);
+  --color-home-panel-head: var(--gj-panel-head);
+  --color-home-code: var(--gj-code-bg);
+  --color-home-code-bar: var(--gj-code-bar);
+  --color-home-code-line: var(--gj-code-line);
+  --color-home-code-fg: var(--gj-code-fg);
+  --color-home-accent: var(--gj-accent);
+  --color-home-accent-hover: var(--gj-accent-hover);
+  --color-home-action: var(--gj-btn-bg);
+  --color-home-action-hover: var(--gj-btn-hover);
+  --color-home-action-active: var(--gj-btn-active);
+  --color-home-action-fg: var(--gj-on-accent);
+  --color-home-success: var(--gj-success);
+  --color-home-hover: var(--gj-hover);
+  --color-home-nav: var(--gj-nav-bg);
+}
+
+/* ==========================================================================
+   基础排版
+   ========================================================================== */
+
 html {
   scrollbar-gutter: stable;
+  scroll-behavior: smooth;
 }
 
 html > body[data-scroll-locked] {
@@ -11,117 +163,279 @@ html > body[data-scroll-locked] {
   --removed-body-scroll-bar-size: 0px !important;
 }
 
-/* 中文排版优化 */
 body {
-  font-family: var(--font-noto-sans-sc), 'PingFang SC', 'Microsoft YaHei', 'Hiragino Sans GB', sans-serif;
+  font-family: var(--font-sans);
+  font-synthesis-weight: none;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
+  text-wrap: pretty;
 }
 
-/* 中文字体优化 */
-h1, h2, h3, h4, h5, h6 {
-  font-weight: 700;
-  letter-spacing: 0.02em;
+.font-mono,
+code,
+kbd,
+pre,
+samp {
+  font-family: var(--font-mono);
 }
 
-p {
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  letter-spacing: 0;
+  text-wrap: balance;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--gj-accent) 26%, transparent);
+  color: var(--gj-fg);
+}
+
+* {
+  scrollbar-color: color-mix(in srgb, var(--gj-fg) 22%, transparent) transparent;
+}
+
+/* ==========================================================================
+   Fumadocs 文档界面
+   ========================================================================== */
+
+/* 侧栏：Gray 分层，不用阴影 */
+#nd-sidebar {
+  background: var(--gj-surface);
+  border-inline-end: 1px solid var(--gj-border);
+}
+
+.dark #nd-sidebar {
+  --color-fd-muted: var(--gj-surface);
+  --color-fd-secondary: var(--gj-surface);
+  --color-fd-muted-foreground: var(--gj-fg-2);
+}
+
+/* 当前页面：Blue 10 底 + 2px 蓝色标记 */
+#nd-sidebar a[data-active='true'] {
+  border-radius: 0;
+  background: var(--gj-accent-soft);
+  color: var(--gj-accent);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--gj-accent);
+}
+
+.dark #nd-sidebar a[data-active='true'] {
+  background: var(--gj-accent-soft);
+}
+
+#nd-sidebar a[data-active='true']:hover {
+  background: color-mix(in srgb, var(--gj-accent) 18%, transparent);
+}
+
+/* 页内目录当前小节 */
+#nd-toc a[data-active='true'] {
+  color: var(--gj-accent);
+  font-weight: 600;
+}
+
+/* 页面标题：IBM Display 的 Light 字重 */
+#nd-page h1 {
+  font-size: clamp(2rem, 3.2vw, 2.5rem);
+  font-weight: 300;
+  line-height: 1.3;
+  letter-spacing: 0;
+  text-wrap: balance;
+}
+
+/* 正文：中文行高与 measure */
+.prose {
+  font-size: 1rem;
   line-height: 1.8;
+  color: var(--gj-fg);
+}
+
+.prose p {
+  text-wrap: pretty;
+}
+
+.prose :is(h2, h3, h4) {
+  letter-spacing: 0;
+}
+
+.prose h2 {
+  margin-top: 3rem;
+  font-size: 1.75rem;
+  font-weight: 400;
+  line-height: 1.3;
+}
+
+.prose h3 {
+  margin-top: 2.25rem;
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.prose a {
+  color: var(--gj-accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+.prose a:hover {
+  color: var(--gj-accent-hover);
+  text-decoration-thickness: 2px;
+}
+
+.prose strong {
+  color: var(--gj-fg);
+  font-weight: 600;
+}
+
+.prose blockquote {
+  border-inline-start: 2px solid var(--gj-accent);
+  background: var(--gj-surface);
+  color: var(--gj-fg-2);
+}
+
+.prose blockquote p {
+  color: inherit;
+}
+
+.prose hr {
+  border-color: var(--gj-border);
+}
+
+/* 行内代码：方正的 Carbon 代码语言 */
+.prose :not(pre) > code {
+  padding: 0.08em 0.38em;
+  border: 1px solid var(--gj-border);
+  border-radius: 0;
+  background: var(--gj-surface);
+  color: var(--gj-fg);
+  font-size: 0.875em;
+  font-weight: 400;
   letter-spacing: 0.01em;
 }
 
-/* 中文标点优化 */
-.cjk-punct {
-  font-family: var(--font-noto-sans-sc), 'PingFang SC', 'Microsoft YaHei', sans-serif;
+/* 代码块 */
+.prose figure.shiki,
+.prose figure[data-rehype-pretty-code-figure],
+.prose pre {
+  border-radius: 0;
 }
 
-/* 暗色主题背景 */
-.dark body {
-  background-color: #0a0a0f;
+.prose figure.shiki {
+  border: 1px solid var(--gj-border);
 }
 
-/* 科技感渐变文字 */
-.gradient-text {
-  background: linear-gradient(135deg, #60a5fa 0%, #a78bfa 50%, #f472b6 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
+/* 表格 */
+.prose table {
+  font-size: 0.9em;
 }
 
-/* 卡片悬停发光效果 */
-.glow-card {
-  transition: all 0.3s ease;
+.prose thead th {
+  background: var(--gj-surface);
+  color: var(--gj-fg);
+  font-weight: 600;
 }
 
-.glow-card:hover {
-  box-shadow: 0 0 20px rgba(96, 165, 250, 0.15), 0 0 40px rgba(167, 139, 250, 0.1);
+.prose tbody tr {
+  border-color: var(--gj-border);
 }
 
-/* 网格背景 */
-.grid-bg {
-  background-image: 
-    linear-gradient(rgba(96, 165, 250, 0.03) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(96, 165, 250, 0.03) 1px, transparent 1px);
-  background-size: 50px 50px;
+/* Fumadocs 组件圆角统一为直角 */
+#nd-docs-layout
+  :where(.rounded-sm, .rounded-md, .rounded-lg, .rounded-xl, .rounded-2xl, .rounded-3xl) {
+  border-radius: 0;
 }
 
-/* 动画定义 */
-@keyframes fadeIn {
+#nd-page [data-card] {
+  border-radius: 0;
+}
+
+[data-radix-popper-content-wrapper] > *,
+[role='dialog'] {
+  border-radius: 0;
+}
+
+#nd-docs-layout button[data-ai-trigger],
+#nd-docs-layout .fd-ai-trigger {
+  border-radius: 0;
+}
+
+/* 主题切换：与首页同一套方形控件 */
+[data-theme-toggle] {
+  border-radius: 0;
+  border-color: var(--gj-border);
+  background: var(--gj-surface);
+}
+
+[data-theme-toggle] > * {
+  border-radius: 0;
+}
+
+[data-theme-toggle] button:hover {
+  background: var(--gj-surface-2);
+}
+
+/* ==========================================================================
+   首页
+   ========================================================================== */
+
+.home-page {
+  background: var(--gj-bg);
+  color: var(--gj-fg);
+}
+
+.home-page :where(a, button, [tabindex]):focus-visible {
+  outline: 2px solid var(--gj-focus);
+  outline-offset: 2px;
+}
+
+.home-grid {
+  background-image:
+    linear-gradient(var(--gj-grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--gj-grid-line) 1px, transparent 1px);
+  background-size: 72px 72px;
+  -webkit-mask-image: radial-gradient(ellipse 85% 70% at 50% 0%, #000 25%, transparent 72%);
+  mask-image: radial-gradient(ellipse 85% 70% at 50% 0%, #000 25%, transparent 72%);
+}
+
+.home-glow {
+  background: var(--gj-glow);
+}
+
+/* 滚动渐入：不支持滚动时间线时保持静态可见 */
+@keyframes home-reveal {
   from {
     opacity: 0;
-    transform: translateY(20px);
+    transform: translateY(22px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
-@keyframes fadeInUp {
-  from {
-    opacity: 0;
-    transform: translateY(30px);
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .reveal {
+      animation: home-reveal linear both;
+      animation-timeline: view();
+      animation-range: entry 0% cover 22%;
+    }
   }
-  to {
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .reveal {
+    animation: none;
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
-}
-
-@keyframes scaleX {
-  from {
-    transform: scaleX(0);
-  }
-  to {
-    transform: scaleX(1);
-  }
-}
-
-@keyframes pulseSlow {
-  0%, 100% {
-    opacity: 0.1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.2;
-    transform: scale(1.05);
-  }
-}
-
-.animate-fade-in {
-  animation: fadeIn 0.8s ease-out forwards;
-}
-
-.animate-fade-in-up {
-  opacity: 0;
-  animation: fadeInUp 0.6s ease-out forwards;
-}
-
-.animate-scale-x {
-  animation: scaleX 1s ease-out forwards;
-  transform-origin: center;
-}
-
-.animate-pulse-slow {
-  animation: pulseSlow 4s ease-in-out infinite;
 }

@@ -1,484 +1,264 @@
 ---
 title: 工具栈准备
-description: 从操作系统到第一次跑通仿真，每一步都给具体命令
+description: mjlab 训练环境、非 ROS 部署环境与硬件清单
 ---
 
 # 工具栈准备 🛠️
 
-## 这一章在干嘛
+这一章把 OpenDoge V1.1 的开发环境真正跑起来。
 
-上一章你 clone 了 OpenDoge 的 6 个子仓库，这一章要把开发环境**真正跑起来**。
+2026-11 的技术路线和早期版本差别很大：**训练主线是 mjlab + RSL-RL，不再依赖 Isaac Gym；实机部署是非 ROS 的 C++17 运行时**。照着旧文章装 `himloco` 环境会走弯路。
 
-读完这一章你应该得到：
-
-1. 一份**完整的硬件清单**（做 OpenDoge 真机需要买什么）
-2. 一份**完整的软件清单**（操作系统、CUDA、Isaac Gym、MuJoCo、ROS2）
-3. 一套**手把手的搭建步骤**（每一步都给具体命令）
-4. 一份**第一次跑通**的冒烟测试清单
-
-这一章偏硬，建议**开着终端对照做**。
+<Callout title="两条环境路线" type="info">
+  **训练 / 仿真**：Ubuntu 22.04 + NVIDIA 显卡 + uv + mjlab 1.6 + MuJoCo-Warp，用于训练、回放和导出 ONNX。<br />
+  **实机部署**：Linux + C++17 + ONNX Runtime + SocketCAN + systemd，用于 Sim2Sim、dry-run 和真机运行。
+</Callout>
 
 ---
 
-## 5.1 硬件清单（BOM）
+## 5.1 硬件清单
 
-如果你做路径 A（学生参赛）或路径 C（研究入门做物理实验），需要采购硬件。下面是 OpenDoge V1.0 的 BOM 清单（按 2026 年 6 月价格估算）：
+OpenDoge 官方目前**尚未发布完整 BOM 与装配文档**。下面是 V1.1 README 明确列出的核心器件，采购前请再对照 [OpenDoge_hardware](https://github.com/OpenDogeRobotics/OpenDoge_hardware) 的最新资料。
 
-### 必买件
+| 物料 | 规格 / 数量 | 说明 |
+|------|-------------|------|
+| EL05 / RobStride 电机 | 12 个，6 N·m | 每条腿 hip / thigh / calf 各一个；小腿 1.5:1 减速，关节侧 9 N·m |
+| DM-IMU-L1 | 1 个 | 六轴 IMU，USB 虚拟串口 |
+| CHIWU 4×CAN | 1 块 | 原生 SocketCAN，经典 CAN 1 Mbps，can0–can3 各接一条腿 |
+| Orange Pi 5 | 1 块 | RK3588S 机载计算，跑 Ubuntu + 部署运行时 |
+| Xbox 兼容 2.4G 手柄 | 1 个 | 速度指令与模式切换 |
+| 结构件 | 1 套 | 3D 打印（PLA/PETG/尼龙）或 CNC 铝；足端 TPU/橡胶 |
+| 紧固件 / 线束 / 电源 | 1 套 | 电池、DC-DC、急停等以硬件仓库最新资料为准 |
 
-| 物料 | 数量 | 单价（元） | 总价（元） | 采购渠道 |
-|------|------|-----------|-----------|---------|
-| EL05/RobStride 电机 | 12 | 400 | 4800 | 淘宝/达妙科技 |
-| DM-IMU-L1 六轴 IMU | 1 | 200 | 200 | 淘宝/达妙科技 |
-| USB 转 4 路 CAN 模块 | 1 | 350 | 350 | 淘宝/镭神智能 |
-| 主控板（推荐 RK3588 或 x86 工控机）| 1 | 800-1500 | 1000 | 嘉立创/淘宝 |
-| 6S 航模电池（5200mAh, 30C+）| 1 | 350 | 350 | 格瑞普/淘宝 |
-| 12V/5V DC-DC 电源模块 | 1 | 50 | 50 | 嘉立创 |
-| 3D 打印件（PETG/尼龙）| 1 套 | 800-1500 | 1000 | 三维猴/校园 3D 打印 |
-| 螺丝/轴承/线材 | 1 套 | 300 | 300 | 嘉立创 |
-
-**总价估算**：8000-12000 元（视打印件和主控板选择）
-
-### 选买件
-
-| 物料 | 用途 | 单价（元） |
-|------|------|-----------|
-| Xbox 手柄 | 遥控 | 350 |
-| 深度相机（D435i）| 视觉感知 | 1500 |
-| MID360 激光雷达 | 高精度定位 | 4500 |
-| AprilTag 标签 | 定位辅助 | 50 |
-| USB 串口调试器 | 调试 | 30 |
-
-### 采购避坑
-
-- **电机选型**：EL05/RobStride 有多个版本（EL05、EL05P、RobStride01），一定选**带扭矩传感器**或**支持位置模式 + 力矩模式**的版本
-- **CAN 模块**：必须支持 SocketCAN 协议（市面上 90% 都支持），不买的会被 ROS 驱动问题卡一周
-- **电池**：6S 是主流，3S 电压太低跑不动；不要买杂牌（虚标严重），格瑞普/富力是性价比首选
-- **打印件**：第一次打印建议用 PETG 而不是 PLA——PLA 太脆、四足机器狗摔一次就裂
+<Callout title="不要照搬旧 BOM" type="warn">
+  早期教程里的「6S 5200mAh、USB 转 4 路 CAN、RK3588/x86 工控机、8000–12000 元」是 V1.0 时代的估算。
+  V1.1 已改为 Orange Pi 5 + CHIWU 4×CAN，完整 BOM 仍在整理。下单前务必核对最新仓库。
+</Callout>
 
 ---
 
 ## 5.2 软件清单
 
-### 操作系统
+| 软件 | 版本 / 要求 | 用途 |
+|------|-------------|------|
+| Ubuntu | 22.04 LTS | 训练与实机部署的推荐系统 |
+| NVIDIA 驱动 | 支持 CUDA 12.8 | 训练需要；纯 CPU 只能做配置 smoke |
+| Python | 3.10–3.13 | mjlab 训练栈与工具链 |
+| uv | 最新版 | 管理 Python 环境与依赖 |
+| mjlab | 1.6.0 | MuJoCo-Warp 训练框架 |
+| RSL-RL | 由 mjlab 固定 | PPO 实现 |
+| PyTorch | ≥ 2.7（cu128 / cpu） | 训练与导出 |
+| MuJoCo | 随 mjlab / 部署仓库 | 仿真与 Sim2Sim |
+| ONNX Runtime | 1.20.1（部署仓库脚本默认） | C++ 推理与 Sim2Sim |
+| CMake / colcon | CMake ≥ 3.16，colcon | 构建 `opendoge_deploy` |
+| SocketCAN / can-utils | Linux 内核 + `ip` / `candump` | 4 路 CAN 调试 |
+| ROS 1 | 可选 | 只用于 `OpenDoge_description` 的 RViz/Gazebo 可视化 |
 
-| 系统 | 推荐度 | 备注 |
-|------|--------|------|
-| **Ubuntu 22.04 LTS** | ⭐⭐⭐⭐⭐ | OpenDoge 官方推荐，Isaac Gym 完美支持 |
-| Ubuntu 20.04 LTS | ⭐⭐⭐⭐ | 兼容性好，部分新软件可能装不上 |
-| Windows 11 + WSL2 | ⭐⭐ | 仿真能用，但 CAN 总线和实机调试不方便 |
-| macOS | ❌ | 不支持，CUDA 装不上 |
-
-**强烈建议**：双系统装 Ubuntu 22.04，不要用虚拟机。仿真训练对 GPU 直通要求很高，虚拟机性能损失 50% 以上。
-
-### 核心软件栈
-
-| 软件 | 版本 | 用途 |
-|------|------|------|
-| NVIDIA 驱动 | ≥ 525 | GPU 基础 |
-| CUDA | 12.1 | Isaac Gym 训练 |
-| PyTorch | 2.3.1 + CUDA 12.1 | RL 训练 |
-| Isaac Gym | Preview 4 | 物理仿真训练 |
-| MuJoCo | 3.2.3 | Sim2Sim 验证 |
-| ONNX Runtime | ≥ 1.18 | C++ 部署推理 |
-| ROS2 Humble | LTS | 可视化 + 工具链（实机部署不依赖）|
-| Python | 3.8 | OpenDoge_train 要求 |
-
-### 硬件配置建议
-
-| 用途 | 最低配置 | 推荐配置 | 工业级 |
-|------|---------|---------|--------|
-| 仿真训练 | RTX 3060 12GB + 16GB RAM | RTX 4090 24GB + 32GB RAM | RTX 4090 + 64GB RAM |
-| 实机调试 | 不需要 GPU | 任意 x86 + USB2CAN | RK3588 边缘计算板 |
-| 开发环境 | 8GB RAM + 4 核 | 16GB RAM + 8 核 | 32GB RAM + 16 核 |
+<Callout title="Isaac Gym 不再是主线" type="warn">
+  `OpenDoge_train` 的 `isaacgym` 分支仍保留 Isaac Gym Preview 4 + legged_gym + HIMLoco，用于复现历史结果。
+  新项目、新训练请使用默认的 `mjlab` 分支，不要从 Isaac Gym 开始。
+</Callout>
 
 ---
 
-## 5.3 手把手搭建步骤
+## 5.3 训练环境：uv + mjlab
 
-### 第 1 步：装 Ubuntu 22.04（30 分钟）
+### 第 1 步：系统与驱动
 
-1. 下载 Ubuntu 22.04 LTS ISO（[ubuntu.com/download](https://ubuntu.com/download/desktop)）
-2. 用 Rufus / balenaEtcher 制作 U 盘启动盘
-3. U 盘启动 → 选择"与 Windows 共存"或"全盘安装"
-4. 分区建议：EFI 512MB / / 至少 100GB / swap 8GB
-
-### 第 2 步：装 NVIDIA 驱动 + CUDA（30 分钟）
+推荐 Ubuntu 22.04。训练需要 NVIDIA 显卡；没有显卡也可以完成环境构建和 CPU smoke，但不要期待策略收敛。
 
 ```bash
-# 1. 添加 NVIDIA 官方 PPA
-sudo add-apt-repository ppa:graphics-drivers/ppa
-sudo apt update
-
-# 2. 查看推荐的驱动版本
-ubuntu-drivers devices
-
-# 3. 自动安装推荐版本
-sudo ubuntu-drivers autoinstall
-
-# 4. 重启
-sudo reboot
-
-# 5. 验证驱动安装
+# 检查驱动与 GPU
 nvidia-smi
+```
 
-# 6. 安装 CUDA 12.1（按 NVIDIA 官网指引）
-wget https://developer.download.nvidia.com/compute/cuda/12.1.0/local_installers/cuda_12.1.0_530.30.02_linux.run
-sudo sh cuda_12.1.0_530.30.02_linux.run
+### 第 2 步：安装 uv
 
-# 7. 配置环境变量
-echo 'export PATH=/usr/local/cuda-12.1/bin:$PATH' >> ~/.bashrc
-echo 'export LD_LIBRARY_PATH=/usr/local/cuda-12.1/lib64:$LD_LIBRARY_PATH' >> ~/.bashrc
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
 source ~/.bashrc
-
-# 8. 验证 CUDA
-nvcc --version
+uv --version
 ```
 
-### 第 3 步：装 Conda + PyTorch（20 分钟）
+也可以用 `pipx install uv` 或系统包管理器安装，能执行 `uv` 即可。
 
-```bash
-# 1. 下载 Miniconda
-wget https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh
-chmod +x Miniconda3-latest-Linux-x86_64.sh
-./Miniconda3-latest-Linux-x86_64.sh
-
-# 2. 创建 OpenDoge 专用环境
-conda create -n himloco python=3.8
-conda activate himloco
-
-# 3. 装 PyTorch 2.3.1 + CUDA 12.1
-pip install torch==2.3.1 torchvision==0.18.1 \
-    --index-url https://download.pytorch.org/whl/cu121
-
-# 4. 验证 PyTorch 能识别 GPU
-python -c "import torch; print(torch.__version__); print(torch.cuda.is_available())"
-# 应该输出：
-# 2.3.1+cu121
-# True
-```
-
-### 第 4 步：装 Isaac Gym（30 分钟）
-
-```bash
-# 1. 注册 NVIDIA Developer 账号
-# 2. 下载 Isaac Gym Preview 4
-# https://developer.nvidia.com/isaac-gym
-
-# 3. 解压
-tar -xzf isaacgym.tar.gz
-
-# 4. 安装 Python 接口
-cd isaacgym/python
-pip install -e .
-
-# 5. 验证安装
-cd examples
-python 1080_balls_of_solitude.py
-# 应该弹出一个窗口，看到一堆小球在物理引擎里滚动
-```
-
-**坑**：如果报错 `libEGL.so: cannot open shared object file`，执行：
-
-```bash
-sudo apt install libegl1-mesa libgl1-mesa-glx
-```
-
-### 第 5 步：装 MuJoCo（10 分钟）
-
-```bash
-# 1. 下载 MuJoCo 3.2.3
-wget https://github.com/google-deepmind/mujoco/releases/download/3.2.3/mujoco-3.2.3-linux-x86_64.tar.gz
-
-# 2. 解压到 ~/.mujoco
-mkdir -p ~/.mujoco
-tar -xzf mujoco-3.2.3-linux-x86_64.tar.gz -C ~/.mujoco
-
-# 3. 配置环境变量
-echo 'export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:~/.mujoco/mujoco-3.2.3/bin' >> ~/.bashrc
-source ~/.bashrc
-
-# 4. 装 Python 接口
-pip install mujoco==3.2.3
-
-# 5. 验证
-python -c "import mujoco; print(mujoco.__version__)"
-# 应该输出 3.2.3
-```
-
-### 第 6 步：装 ROS2 Humble（30 分钟，可选）
-
-```bash
-# ROS2 只用于可视化（RViz）和工具链，OpenDoge 实机部署不依赖 ROS2
-
-# 1. 添加 ROS2 apt 源
-sudo apt install software-properties-common
-sudo add-apt-repository universe
-sudo apt update && sudo apt install curl -y
-sudo curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key -o /usr/share/keyrings/ros-archive-keyring.gpg
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo $UBUNTICODENAME) main" | sudo tee /etc/apt/sources.list.d/ros2.list > /dev/null
-
-# 2. 安装 ROS2 Humble Desktop
-sudo apt update
-sudo apt install ros-humble-desktop
-
-# 3. 配置环境变量
-echo 'source /opt/ros/humble/setup.bash' >> ~/.bashrc
-source ~/.bashrc
-
-# 4. 安装 colcon
-sudo apt install python3-colcon-common-extensions
-
-# 5. 验证
-ros2 run demo_nodes_cpp talker
-# 应该看到 "Publishing: 'Hello World: N'"
-```
-
-### 第 7 步：clone OpenDoge 各子仓库（10 分钟）
-
-按上一章 4.2 的顺序 clone：
+### 第 3 步：拉取训练仓库并同步依赖
 
 ```bash
 mkdir -p ~/workspace && cd ~/workspace
-
-git clone https://github.com/OpenDogeRobotics/OpenDoge_origin.git
-git clone https://github.com/OpenDogeRobotics/OpenDoge_description.git
-git clone https://github.com/OpenDogeRobotics/OpenDoge_train.git
-git clone https://github.com/OpenDogeRobotics/OpenDoge_deploy.git
-git clone https://github.com/OpenDogeRobotics/OpenDoge_firmware.git
-# OpenDoge_hardware 按需 clone（几百 MB）
-
-# 安装 OpenDoge_train
+git clone -b mjlab https://github.com/OpenDogeRobotics/OpenDoge_train.git
 cd OpenDoge_train
-pip install -e .
+
+# NVIDIA GPU
+uv sync --extra cu128
+
+# 只做 CPU 配置检查
+# uv sync --extra cpu
+```
+
+### 第 4 步：跑通任务与 baseline
+
+```bash
+# 列出已注册任务，确认 OpenDoge 任务存在
+uv run list-envs
+
+# CPU 单环境配置 smoke（不训练）
+uv run play LainLab-OpenDoge-Flat --agent random --num-envs 1
+
+# 回放内置 flat baseline（Viser，浏览器打开提示的地址）
+uv run baseline-play opendoge flat --device cuda:0 --num-envs 1
+```
+
+Viser 默认在浏览器里打开回放界面；如果端口被占用，按终端提示改端口。
+
+### 第 5 步：训练与导出
+
+```bash
+# 平地速度跟踪
+uv run train LainLab-OpenDoge-Flat --env.scene.num-envs 4096
+
+# 其他任务
+uv run train LainLab-OpenDoge-Handstand --env.scene.num-envs 4096
+uv run train LainLab-OpenDoge-Jump      --env.scene.num-envs 4096
+uv run train LainLab-OpenDoge-Skills-Flat --env.scene.num-envs 4096
+
+# 导出 ONNX
+uv run opendoge-export LainLab-OpenDoge-Flat \
+  --checkpoint <ckpt> --output policy.onnx
+```
+
+训练日志默认在 `logs/` 下；工作台可以用：
+
+```bash
+uv run --extra workbench src-workbench
+# 浏览器打开 http://127.0.0.1:7860
 ```
 
 ---
 
-## 5.4 第一次跑通：端到端冒烟测试
+## 5.4 部署环境：C++ + ONNX + CAN
 
-环境装完后，按下面 5 步验证整个链路是否通畅。**任何一步失败，都先回头检查前面的步骤**。
-
-### 测试 1：PyTorch + CUDA（30 秒）
+### 第 1 步：拉取部署仓库
 
 ```bash
-python -c "import torch; print(torch.__version__); print(torch.cuda.is_available())"
-# 预期：2.3.1+cu121 / True
+cd ~/workspace
+git clone https://github.com/OpenDogeRobotics/OpenDoge_deploy.git
+cd OpenDoge_deploy
 ```
 
-### 测试 2：Isaac Gym demo（1 分钟）
+### 第 2 步：安装 ONNX Runtime 并构建
 
 ```bash
-cd ~/workspace/isaacgym/python/examples
-python joint_monkey.py
-# 预期：弹出窗口，看到一个机械臂模型
-```
+sudo apt install -y cmake build-essential python3-colcon-common-extensions
 
-### 测试 3：MuJoCo demo（30 秒）
-
-```bash
-python -c "
-import mujoco
-model = mujoco.MjModel.from_xml_string('<mujoco><worldbody><geom name=\"box\" type=\"box\" size=\"1 1 1\"/></worldbody></mujoco>')
-data = mujoco.MjData(model)
-mujoco.mj_step(model, data)
-print('MuJoCo OK')
-"
-# 预期：输出 MuJoCo OK
-```
-
-### 测试 4：OpenDoge 训练启动（2 分钟）
-
-```bash
-cd ~/workspace/OpenDoge_train
-conda activate himloco
-export PYTHONPATH=$PWD
-
-# 先用 256 个环境跑 100 个 iteration 验证
-python legged_gym/scripts/train.py \
-    --task=opendoge \
-    --headless \
-    --num_envs=256 \
-    --max_iterations=100
-```
-
-**预期**：终端持续打印训练信息，没有报错。如果出现 "segmentation fault"，通常是 Isaac Gym 没装好；如果出现 "CUDA out of memory"，把 `--num_envs` 改小。
-
-### 测试 5：OpenDoge Sim2Sim（1 分钟）
-
-```bash
-cd ~/workspace/OpenDoge_deploy
-conda activate himloco
-
-python deploy/deploy_mujoco/deploy_opendoge.py \
-    --onnx onnx/flat_opendoge_9000_omni.onnx
-```
-
-**预期**：弹出 MuJoCo 窗口，看到 OpenDoge 四足机器人站立。按 W/A/S/D 键能控制前后左右移动。
-
-### 冒烟测试清单
-
-| 测试 | 通过标准 | 卡住怎么办 |
-|------|---------|----------|
-| PyTorch + CUDA | 输出 2.3.1+cu121 / True | 重装驱动/CUDA |
-| Isaac Gym demo | 弹出机械臂窗口 | 重装 libegl1-mesa |
-| MuJoCo demo | 输出 MuJoCo OK | 检查环境变量 |
-| OpenDoge 训练 | 终端持续打印 loss | 改小 num_envs |
-| OpenDoge Sim2Sim | 弹出窗口 + 键盘控制 | 检查 onnx 路径 |
-
-如果 5 个测试都通过，恭喜你——**你已经具备 OpenDoge 学员的基础开发环境**。可以正式进入第二章 [硬件篇](/docs/02-hardware) 了。
-
----
-
-## 5.5 常见环境问题排查
-
-下面 10 个问题覆盖了 90% 的环境坑，每个都有具体解法。
-
-### Q1：nvidia-smi 找不到 GPU
-
-**症状**：`nvidia-smi` 报 `command not found`
-
-**解法**：
-
-```bash
-sudo ubuntu-drivers autoinstall
-sudo reboot
-```
-
-### Q2：CUDA 版本和 PyTorch 不匹配
-
-**症状**：`RuntimeError: CUDA version mismatch`
-
-**解法**：
-
-```bash
-# 重新装对应 CUDA 版本的 PyTorch
-pip install torch==2.3.1+cu121 torchvision==0.18.1+cu121 \
-    --index-url https://download.pytorch.org/whl/cu121
-```
-
-### Q3：Isaac Gym 报错 `libEGL.so`
-
-**解法**：
-
-```bash
-sudo apt install libegl1-mesa libgl1-mesa-glx
-```
-
-### Q4：训练时报 `CUDA out of memory`
-
-**症状**：训练几个 iteration 后报显存不足
-
-**解法**：
-
-```bash
-# 把 num_envs 调小（4096 → 2048 → 1024）
-python legged_gym/scripts/train.py \
-    --task=opendoge \
-    --headless \
-    --num_envs=1024
-```
-
-### Q5：MuJoCo 启动后看不到窗口
-
-**症状**：Sim2Sim 脚本运行但无窗口弹出
-
-**解法**：
-
-```bash
-# 远程 SSH 环境下需要 X11 转发
-ssh -X user@host
-
-# 或者用 xvfb-run 跑（虚拟显示）
-xvfb-run -a python deploy/deploy_mujoco/deploy_opendoge.py \
-    --onnx onnx/flat_opendoge_9000_omni.onnx
-```
-
-### Q6：CAN 接口识别不到
-
-**症状**：`ip link show can0` 报 `Device not found`
-
-**解法**：
-
-```bash
-# 加载 CAN 模块
-sudo modprobe can
-sudo modprobe can_raw
-sudo modprobe vcan     # 虚拟 CAN，调试用
-sudo modprobe usb_8dev # USB2CAN 适配器驱动
-
-# 配置 can0
-sudo ip link set can0 up type can bitrate 1000000
-```
-
-### Q7：编译 OpenDoge_firmware 报错
-
-**症状**：`colcon build` 报找不到 ONNX Runtime
-
-**解法**：
-
-```bash
-cd ~/workspace/OpenDoge_firmware
 ./scripts/setup_onnx.sh
 export ONNXRUNTIME_ROOT=$(realpath build/deps/onnxruntime)
+
+colcon build --symlink-install --packages-select opendoge_deploy
 source install/setup.bash
 ```
 
-### Q8：训练的策略导出 ONNX 失败
+`setup_onnx.sh` 默认把 ONNX Runtime 装到 `build/deps/`（不进 git）。如果构建时提示找不到 ONNX Runtime，确认 `ONNXRUNTIME_ROOT` 指向的目录下有 `include/` 和 `lib/`。
 
-**症状**：`play.py` 导出时报 `dynamic axes not supported`
-
-**解法**：
+### 第 3 步：先跑 Sim2Sim，不接硬件
 
 ```bash
-# OpenDoge_train 已经修复了这个问题，如果还遇到就：
-python scripts/export_onnx.py
+pip install mujoco numpy onnxruntime
+
+python3 sim2sim/deploy_mujoco.py \
+  --mode rl \
+  --policy policy/opendoge_flat.onnx
 ```
 
-### Q9：MuJoCo 里狗子立刻摔倒
-
-**症状**：Sim2Sim 启动后狗子一加载就倒
-
-**解法**：
-
-1. 检查 `deploy_opendoge.py` 里的 PD 参数是否对齐：
-
-```python
-cfg.robot.kps = np.array(12, dtype=np.double)        # 与训练一致
-cfg.robot.kds = np.array(0.5, dtype=np.double)       # 与训练一致
-cfg.robot.action_scale = 0.30                        # 与训练一致
-```
-
-2. 检查 ONNX 模型是否完整下载（应该 ~10MB）
-
-### Q10：Ubuntu 22.04 装完 NVIDIA 驱动后黑屏
-
-**症状**：重启后黑屏
-
-**解法**：
-
-1. 进入 recovery mode
-2. 卸载有问题的驱动：
+默认模型是仓库内 `docs/URDF/xml/scene.xml`。要对照训练侧 MJCF，可加：
 
 ```bash
-sudo apt purge nvidia-*
-sudo apt autoremove
+python3 sim2sim/deploy_mujoco.py \
+  --model <OpenDoge_train>/src/assets/robots/opendoge/xmls/scene_opendoge.xml \
+  --joint-convention training \
+  --mode rl \
+  --policy policy/opendoge_flat.onnx
 ```
 
-3. 重启后用 `ubuntu-drivers autoinstall` 重新装
+### 第 4 步：无硬件与实机检查
+
+```bash
+# 检查 can0-3、IMU 和手柄
+./scripts/start_robot.sh verify
+
+# 无硬件 dry-run
+./scripts/start_robot.sh dry
+
+# 实机阻尼 / 安全保持（先悬挂或抬离地面）
+./scripts/start_robot.sh damping
+
+# 实机策略
+POLICY_PATH=policy/opendoge_flat.onnx ./scripts/start_robot.sh policy
+```
+
+<Callout title="上机顺序是硬性要求" type="warn">
+  `verify → dry → damping → low-gain → policy`。<br />
+  首次上电必须悬挂或抬离地面；确认急停、关节限位、力矩限幅和 CAN watchdog 有效后，再做落地测试。
+  修改 `direction` / `offset` / 减速比后，按「单电机 → 单腿 → 整机」逐步验证。
+</Callout>
+
+### 第 5 步：CAN 与 IMU 权限
+
+```bash
+# IMU 通过 USB 虚拟串口，当前用户需要在 dialout 组
+sudo usermod -a -G dialout $USER
+# 重新登录后生效
+
+# 安装 CAN / IMU / 手柄 systemd 服务
+bash scripts/install_services.sh
+```
+
+CHIWU 使用经典 CAN 1 Mbps；如果 `verify` 提示 `vcan` 或 bitrate 不对，先停掉旧的 vcan 服务，再重启 `opendoge-can`。
+
+---
+
+## 5.5 浏览器仿真（零安装）
+
+直接打开 [在线仿真器](https://opendogerobotics.github.io/)，选择策略，用 WASD / QE 或虚拟摇杆控制。它适合先感受机器人能做什么，不作为训练验收标准。
+
+---
+
+## 5.6 冒烟测试清单
+
+| 测试 | 命令 | 通过标准 |
+|------|------|----------|
+| mjlab 任务注册 | `uv run list-envs` | 能看到 `LainLab-OpenDoge-*` |
+| CPU 配置 smoke | `uv run play LainLab-OpenDoge-Flat --agent random --num-envs 1` | 能构建环境并单步执行 |
+| baseline 回放 | `uv run baseline-play opendoge flat --num-envs 1` | Viser 里看到 OpenDoge |
+| ONNX 导出 | `uv run opendoge-export ...` | 生成 `.onnx`，输入 48 维 |
+| C++ 构建 | `colcon build --packages-select opendoge_deploy` | 生成 `install/opendoge_deploy/bin/opendoge_deploy` |
+| Sim2Sim | `python3 sim2sim/deploy_mujoco.py --mode rl --policy policy/opendoge_flat.onnx` | 窗口里能站立/行走 |
+| 实机 dry-run | `./scripts/start_robot.sh dry` | 状态机可运行，退出码 0 |
+| 实机 verify | `./scripts/start_robot.sh verify` | can0-3 UP、1 Mbps、IMU/手柄服务正常 |
+
+---
+
+## 5.7 常见问题
+
+| 问题 | 解决方案 |
+|------|----------|
+| `uv sync --extra cu128` 下载慢/失败 | 检查网络与 PyTorch 源；只做配置检查时改用 `--extra cpu` |
+| `uv run list-envs` 找不到 OpenDoge 任务 | 确认在 `OpenDoge_train` 根目录，且当前分支是 `mjlab` |
+| Viser 打不开 | 看终端提示的端口；远程服务器需要端口转发或 `--host 0.0.0.0` |
+| ONNX Runtime not found | 执行 `./scripts/setup_onnx.sh`，并 `export ONNXRUNTIME_ROOT=$(realpath build/deps/onnxruntime)` |
+| 加载 ONNX 报维度不匹配 | 当前运行时只支持 48 维策略；不要用 49 维 `opendoge_r5.onnx` |
+| `start_robot.sh verify` 报 can 不是 1 Mbps | 停掉 vcan 旧服务，`sudo systemctl restart opendoge-can`，检查 CHIWU 驱动 |
+| IMU 打不开 `/dev/ttyACM0` | 加入 `dialout` 组并重新登录；用 `ls /dev/ttyACM*` 确认设备名 |
+| 手柄没有 `/dev/input/js*` | 2.4G dongle 可能需要 `xboxdrv`；详见部署仓库上机手册 |
+| 实机一加载策略就抖/摔 | 先检查 PD、默认姿态、关节符号与 48 维观测；确认 `Kd=0.8` 实机配置 |
 
 ---
 
 ## 本章小结
 
-这一章我们给了 5 件具体的东西：
+1. **训练环境**：Ubuntu 22.04 + NVIDIA + uv + mjlab 1.6；`uv run train` / `baseline-play` / `opendoge-export` 是主命令。
+2. **部署环境**：C++17 + ONNX Runtime + SocketCAN；先 Sim2Sim，再 dry-run，最后实机。
+3. **硬件**：V1.1 核心是 EL05、DM-IMU-L1、CHIWU 4×CAN、Orange Pi 5；完整 BOM 尚未发布。
+4. **不要再用**：`himloco.yml`、Isaac Gym 主训练流程、ROS2 部署链、49 维旧策略。
 
-1. **硬件清单**（8000-12000 元 BOM）
-2. **软件清单**（Ubuntu 22.04 + CUDA 12.1 + Isaac Gym + MuJoCo + ROS2）
-3. **手把手搭建步骤**（7 步、约 3 小时）
-4. **端到端冒烟测试**（5 个测试覆盖整个链路）
-5. **10 个常见环境问题排查**（覆盖 90% 的坑）
-
-最重要的一件事：**不要在环境搭建阶段死磕超过 1 个工作日**。如果某个步骤实在装不上，先跳过、用 legged_gym 的 a1 demo 把基础链路跑通，再回头补上。环境坑几乎都是"配错了"而不是"装不上"，配错就换一个方法。
-
-**第一章到这里全部写完**。下一章 [硬件篇](/docs/02-hardware) 我们会进入 Layer 1 的硬件层，从机械设计开始讲 OpenDoge 是怎么被造出来的。
+下一章 [环境搭建](/docs/01-quick-start/environment-setup) 会给出更小的「只跑仿真」环境；如果你要完整训练，直接按本章执行即可。

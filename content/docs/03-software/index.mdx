@@ -1,56 +1,72 @@
 ---
 title: 软件篇
-description: 嵌入式软件架构、通信协议、ROS 集成与调试工具
+description: 非 ROS C++ 运行时、SocketCAN 通信、48 维契约与源码精读
 ---
 
 # 软件篇 💻
 
-本章介绍大狗机器人的软件系统，从底层驱动到上层应用，帮助你构建完整的机器人软件栈。
+这一章讲 OpenDoge V1.1 的软件栈：从单进程 C++ 运行时的状态机，到 CAN 总线上的每一帧数据，再到 48 维观测如何拼出来。
 
-## 本章内容
+学完后再看 `opendoge_deploy`，你应该能指出「这一行在整条链路里的位置」。
+
+<Callout title="2026-11 软件路线更新" type="warn">
+  **部署主线已改为非 ROS 的 C++17 单进程运行时** `opendoge_deploy`。ROS / ros2_control 控制链已移除，
+  `OpenDoge_description` 只保留 ROS 1 可视化 launch。旧教程里的 `OpenDoge_firmware/src/...`、ROS2 节点和 1 kHz 控制环都已过时。
+</Callout>
+
+<Callout title="读完本章你应该能" type="info">
+  1. 说清单进程运行时为什么用 deadline 调度，而不是 ROS2 多节点；<br />
+  2. 配置 CHIWU 4×CAN，解析 EL05 运控帧；<br />
+  3. 理解 48 维观测、关节符号、默认姿态和 `action_scale=0.25`；<br />
+  4. 读懂状态机、安全检查、ONNX 推理与目标更新；<br />
+  5. 知道 ROS 1 只用于可视化，不进入实机控制环。
+</Callout>
+
+## 本章地图
 
 <Cards>
-  <Card title="🏛️ 软件架构" href="/docs/03-software/architecture">
-    了解大狗的分层软件架构，包括驱动层、中间件层和应用层。
+  <Card title="🏛️ 软件架构总览" href="/docs/03-software/architecture">
+    单进程运行时、deadline 调度、8 个运行状态与 48 维契约。
   </Card>
-  <Card title="📡 通信协议" href="/docs/03-software/communication">
-    掌握 CAN 总线、EtherCAT、UDP 等通信协议的配置与使用。
+  <Card title="📡 通信协议与 SocketCAN" href="/docs/03-software/communication">
+    CHIWU 4×CAN、EL05 运控帧、IMU 串口与手柄命令文件。
   </Card>
-  <Card title="🤖 ROS 集成" href="/docs/03-software/ros-integration">
-    学习 ROS/ROS2 的集成方法，实现传感器数据发布和控制指令订阅。
+  <Card title="🤖 ROS 1 可视化（可选）" href="/docs/03-software/ros-integration">
+    URDF、RViz/Gazebo、TF 树；部署不依赖 ROS。
   </Card>
-  <Card title="📦 固件源码精读" href="/docs/03-software/firmware-source">
-    深入阅读 OpenDoge 固件源码，理解状态机、ONNX 推理与安全监控。
+  <Card title="📦 OpenDoge_deploy 源码精读" href="/docs/03-software/firmware-source">
+    types.hpp、observer、controller、safety、main.cpp 与 sim2sim。
   </Card>
 </Cards>
 
-## 软件栈概览
+## 推荐阅读顺序
 
-```
-┌─────────────────────────────────────────────┐
-│              应用层 (Application)              │
-│    步态规划 / 平衡控制 / AI 决策 / 用户接口     │
-├─────────────────────────────────────────────┤
-│              中间件层 (Middleware)            │
-│         ROS2 / DDS / 实时操作系统 (RTOS)       │
-├─────────────────────────────────────────────┤
-│              驱动层 (Drivers)                 │
-│    电机驱动 / 传感器驱动 / 通信驱动 / 电源管理   │
-├─────────────────────────────────────────────┤
-│              硬件抽象层 (HAL)                   │
-│         GPIO / SPI / I2C / UART / CAN        │
-└─────────────────────────────────────────────┘
-```
+| 顺序 | 篇目 | 重点 | 读完的产出 |
+|------|------|------|-----------|
+| 1 | [软件架构总览](/docs/03-software/architecture) | 单进程与状态机 | 能画出 100/200/200 Hz 数据流 |
+| 2 | [通信协议与 SocketCAN](/docs/03-software/communication) | CAN / 串口 / 命令文件 | 能用 `candump` 看到电机反馈 |
+| 3 | [OpenDoge_deploy 源码精读](/docs/03-software/firmware-source) | 真实控制循环 | 能指出主循环每个阶段在做什么 |
+| 4 | [ROS 1 可视化](/docs/03-software/ros-integration) | 可选工具链 | 能在 RViz 里检查模型与 TF |
 
-## 技术选型
+<Callout title="通信是分水岭" type="warn">
+  大部分「仿真能跑、实机不动」的问题都出在通信层：CAN 没起来、电机 ID 对不上、字节序解析错、IMU 时间戳停滞。
+  第 2 篇值得慢读，并且一定要在 CHIWU 或 vCAN 上动手验证。
+</Callout>
 
-| 层级 | 技术 | 说明 |
-|------|------|------|
-| 操作系统 | FreeRTOS / Linux | 实时控制 + 复杂计算 |
-| 中间件 | ROS2 Humble | 机器人标准框架 |
-| 通信 | CAN 2.0B + UDP | 实时 + 高带宽 |
-| 编程语言 | C++ / Python | 性能 + 易用性 |
+## 前置知识
+
+- **C / C++ 基础**：看得懂类、指针、数组、`std::array` 和 CMake；源码精读篇默认你能读 C++17。
+- **Linux 命令行**：`ip link`、`candump`、`systemctl`、`journalctl`、环境变量与权限。
+- **Python 基础**：IMU/手柄 bridge、sim2sim 和调试工具大量使用 Python。
+- **CAN / 串口常识**：知道帧、波特率、字节序即可，协议细节文中会讲。
+
+## 学完能做什么
+
+- 独立配置 CHIWU 的 can0–can3，读取 12 个 EL05 的位置/速度/力矩反馈。
+- 理解 48 维观测与 12 维动作的映射，能改关节符号、默认姿态和增益。
+- 读懂状态机与安全监控，定位「为什么它不进入 ActiveRL」「为什么触发 DampingFault」。
+- 用 sim2sim 验证策略，再按 `verify → dry → damping → policy` 上实机。
 
 ---
 
-> 💡 **提示**: 大狗软件采用模块化设计，每个模块可独立开发、测试和替换。
+> 📚 **下一步**：[控制算法](/docs/04-control) —— 软件把数据送上来，控制算法决定每个关节该给多少力矩。

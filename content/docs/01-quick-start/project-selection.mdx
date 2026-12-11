@@ -1,381 +1,279 @@
 ---
 title: 项目选型
-description: 为什么是 OpenDoge 而不是别的，六个子仓库怎么排序 clone
+description: 为什么是 OpenDoge，六个子仓库怎么排序 clone
 ---
+
+import { CloneOrder, RepoDependencies } from '@/components/docs/architecture-diagrams';
 
 # 项目选型 🎯
 
 ## 这一章在干嘛
 
-上一章你选了一条学习路径（学生参赛 / 工业入门 / 研究入门），这一章要把"做哪个项目"这件具体的事定下来。
+上一章你选了一条学习路径，这一章要把「做哪个项目、按什么顺序 clone、每个仓库读什么」定下来。
 
 读完这一章你应该得到：
 
-1. **清晰的答案**：为什么 OpenDoge 而不是 Mini Cheetah、Spot、Unitree
-2. **clone 顺序**：六个子仓库按什么顺序 clone、读什么源码、跑什么 demo
-3. **避坑清单**：硬件采购、固件烧录、训练调参里最常见的 5 个坑
+1. **清晰的答案**：OpenDoge 与 Mini Cheetah、Unitree、Pupper 等方案的差异；
+2. **clone 顺序**：六个子仓库按什么顺序拉取，训练和部署分别用哪个分支；
+3. **避坑清单**：分支混用、48/49 维策略不兼容、ROS 依赖、上机顺序等高频问题。
+
+> OpenDoge 的定位是**教育级全栈整合**，不是性能天花板。详细的行业对比见 [行业全景](/docs/01-quick-start/industry-panorama)。
 
 ---
 
-## 4.1 为什么是 OpenDoge 而不是别的
+## 1. 为什么是 OpenDoge
 
-四足机器人开源项目现在不算少，但完整覆盖**硬件 + URDF + 固件 + 训练 + 部署**五层的项目屈指可数。OpenDoge 是国内目前唯一一个把五层都打通、并且全部开源的项目。
+完整覆盖**硬件 + URDF/MJCF + 训练 + 部署 + 浏览器仿真**五层，并且全部开源的项目并不多。OpenDoge 的差异化在于：
 
-直接上对比表：
-
-| 项目 | 硬件开源 | URDF | 训练栈 | Sim2Sim | 实机部署 | 中文资料 | 适合人群 |
-|------|---------|------|--------|---------|---------|---------|---------|
-| **OpenDoge** | ✅ 405 个 STEP | ✅ | ✅ HIMLoco | ✅ MuJoCo | ✅ C++ 独立 | ✅ | 国内学生/工程师 |
-| MIT Mini Cheetah | ✅ 论文+图纸 | 部分 | ✅ | ❌ | ✅ | ❌ | 学术研究者 |
-| Unitree Go2 | ❌ 闭源 | ✅ | ✅ legged_gym | ✅ | ✅ | 部分 | 有 Go2 真机的 |
-| Boston Dynamics Spot | ❌ | ❌ | ❌ | ❌ | ✅ SDK | ❌ | 有 Spot 的土豪 |
-| ANYmal (ETH) | ❌ 论文级 | 部分 | ✅ | ❌ | ✅ | ❌ | ETH 学生 |
-| Stanford Pupper | ✅ | ✅ | ❌ | ❌ | 部分 | ❌ | 极简硬件入门 |
-| Open Dynamic Robot Initiative | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | 硬件研究 |
-
-**OpenDoge 的差异化优势**：
-
-1. **全栈开源**——从 SolidWorks 零件到 ONNX 部署，每一层都能拿到源码
-2. **针对中国学员优化**——EL05/RobStride 电机在国内能直接买到，文档是中文的
-3. **HIMLoco 训练栈**——LSTM Actor-Critic 是 2024-2025 年 SOTA 的标配
-4. **独立 C++ 部署**——不依赖 ROS2 运行时，单二进制就能跑
-5. **配套教程完整**——本教程 + Robotics_Tutorial + Lain 的 LocoWiki 形成完整知识栈
+1. **全栈开源**：从 SolidWorks 零件到 ONNX 部署，每一层都能拿到源码；
+2. **训练与实机共用一套契约**：48 维观测、12 维动作、`Kp=12`、`action_scale=0.25`；
+3. **训练主线不依赖 Isaac Gym**：mjlab 1.6（MuJoCo-Warp）+ RSL-RL PPO，CPU 也能做配置 smoke；
+4. **部署无 ROS**：单进程 C++17 运行时直接管理 ONNX、4 路 SocketCAN 和安全阻尼；
+5. **打开浏览器就能跑**：MuJoCo WASM + ONNX Runtime Web，零安装体验策略；
+6. **中文资料完整**：本教程 + 各仓库中文 README + 上机记录。
 
 **什么时候不要选 OpenDoge**：
 
-- 如果你已经有 Unitree Go2 真机 → 直接用 legged_gym 的 go2 配置，效率更高
-- 如果你是 ETH 学生 → 直接用 ANYmal 配套的 OCS2 教程
-- 如果你想做人形 → OpenDoge 还没覆盖，等 v2.0 或者直接用宇树 G1 + legged_lab
-- 如果你预算 3 万以下 → 别买真机，纯仿真路线（Robotics_Tutorial）更适合
+- 想要开箱即用、稳定商用 → 选 Unitree Go2 这类商业整机；
+- 想做高动态研究、有加工和电子条件 → 看 MIT Mini Cheetah、ODRI Solo；
+- 只想学算法、不关心硬件 → mjlab + MuJoCo 仿真就够了；
+- 想做人形 → OpenDoge 没有覆盖；
+- 需要现成 BOM 和装配教程 → 目前尚未随仓库发布，建议等 v1.0 发布或先走纯仿真。
 
 ---
 
-## 4.2 OpenDoge 六个子仓库：怎么排序 clone
+## 2. 六个子仓库：怎么排序 clone
 
-OpenDoge 不是单一仓库，而是六个子仓库的协同系统。**clone 顺序错了，你会被依赖关系绕晕**。下面是官方推荐的 clone 顺序：
+OpenDoge 不是单一仓库，而是六个子仓库的协同系统。官方仓库导航如下：
 
-```
-                    ┌──────────────────────┐
-                    │  OpenDoge_origin     │  ← 入口（先读这个）
-                    │  （项目总览）          │
-                    └──────────┬───────────┘
-                               │
-              ┌────────────────┼────────────────┐
-              │                │                │
-              ▼                ▼                ▼
-     ┌─────────────────┐ ┌─────────────┐ ┌──────────────┐
-     │ OpenDoge_hardware│ │OpenDoge_    │ │ OpenDoge_    │
-     │ （机械结构）      │ │description  │ │ firmware     │
-     │                 │ │（URDF 模型） │ │（独立 C++）   │
-     └────────┬────────┘ └──────┬──────┘ └──────┬───────┘
-              │                 │                │
-              │                 │                │
-              ▼                 ▼                ▼
-     ┌────────────────────────────────────────────────┐
-     │  OpenDoge_train（HIMLoco Isaac Gym 训练）       │
-     └────────────────────────┬───────────────────────┘
-                              │
-                              ▼
-     ┌────────────────────────────────────────────────┐
-     │  OpenDoge_deploy（MuJoCo Sim2Sim 验证）         │
-     └────────────────────────────────────────────────┘
-```
+<CloneOrder />
 
 ### 顺序 1：先读 OpenDoge_origin（30 分钟）
 
-**仓库大小**：2.7 MB（主要是 README + 一张图 + 一份开发计划）
+```bash
+git clone https://github.com/OpenDogeRobotics/OpenDoge_origin.git
+```
 
 **读什么**：
-- `README.md` / `README_cn.md`：项目总览，6 个子仓库分工
-- `开发计划.md`：路线图，知道哪些已经做完、哪些还在做
 
-**产出物**：对整个 OpenDoge 项目有 5 分钟电梯演讲级别的认知
+- `README_cn.md`：项目总览、六个仓库分工、48 维契约；
+- `开发计划.md`：当前状态、P0/P1 待办、已知限制；
+- `assets/`：V1.1 实机图和浏览器仿真器截图。
 
-### 顺序 2：clone OpenDoge_description（10 分钟）
+**产出物**：能说清 OpenDoge 现在「哪些已经做完、哪些还在调」。
 
-**仓库大小**：几十 MB（含 STL 网格）
+### 顺序 2：clone OpenDoge_hardware（按需，几百 MB）
 
-**为什么排第二**：URDF 是后续所有仓库的"事实标准"——训练、仿真、部署都依赖同一个 URDF。先把 URDF 跑起来，后面所有仓库的依赖关系一目了然。
+```bash
+git clone https://github.com/OpenDogeRobotics/OpenDoge_hardware.git
+```
 
-**步骤**：
+**读什么**：
+
+- `mechanical/V1.1/`：409 个 SolidWorks 零件、`OpenDog.SLDASM`、`base.STEP` / `base.3mf`；
+- `datasheets/`：EL05 说明书、DM-IMU-L1 手册与固件、CHIWU 原理图、Orange Pi 5 资料。
+
+**注意**：完整 BOM 与装配教程仍在整理中，采购前以仓库最新资料为准，不要直接照搬旧文章里的清单。
+
+**产出物**：能在 SolidWorks/FreeCAD 里打开 V1.1 总装，知道关键器件在哪里。
+
+### 顺序 3：clone OpenDoge_description（几十 MB）
 
 ```bash
 git clone https://github.com/OpenDogeRobotics/OpenDoge_description.git
-cd OpenDoge_description/URDF
-cat urdf/Opendoge.urdf | head -50   # 看看 URDF 长啥样
-# ROS2 用户
-ros2 launch launch/display.launch    # RViz 可视化
-# 非 ROS 用户：直接用 FreeCAD 打开 urdf 文件
+cd OpenDoge_description
 ```
 
 **读什么**：
-- `urdf/Opendoge.urdf`：12 个关节、4 条腿的完整定义
-- `urdf/Opendoge.csv`：关节-连杆映射表
-- `xml/Opendoge.xml`：MuJoCo 模型文件（后面 Sim2Sim 用）
 
-**产出物**：能在 RViz 里看到 OpenDoge 的可视化模型
+- `URDF/urdf/Opendoge.urdf`：12 个驱动关节，命名 `FL/FR/RL/RR_{hip,thigh,calf}_joint`；
+- `URDF/urdf/Opendoge.csv`：关节-连杆映射表；
+- `URDF/xml/Opendoge.xml`、`scene.xml`：MuJoCo MJCF；
+- `URDF/launch/display.launch`：RViz 可视化（ROS 1 catkin）。
 
-### 顺序 3：clone OpenDoge_train（30 分钟）
-
-**仓库大小**：几百 MB（含 Isaac Gym 资源）
-
-**为什么排第三**：训练栈是整个 OpenDoge 最有技术含量的部分，clone 下来先跑通 demo 比什么都重要。
-
-**步骤**：
+**可视化**：
 
 ```bash
-git clone https://github.com/OpenDogeRobotics/OpenDoge_train.git
+# 需要 ROS 1，仅用于可视化；实机部署不依赖 ROS
+roslaunch Opendoge display.launch
+```
+
+**产出物**：能在 RViz 或 MuJoCo 里看到 OpenDoge 模型。
+
+### 顺序 4：clone OpenDoge_train（当前主线在 mjlab 分支）
+
+```bash
+git clone -b mjlab https://github.com/OpenDogeRobotics/OpenDoge_train.git
 cd OpenDoge_train
-conda env create -f himloco.yml
-conda activate himloco
-pip install -e .
-python legged_gym/scripts/train.py --task=opendoge --headless --num_envs=4096
+uv sync --extra cu128        # 只做 CPU 检查时用 --extra cpu
+uv run list-envs
+```
+
+**先跑 baseline，再训练**：
+
+```bash
+# 直接回放内置 flat baseline（Viser，浏览器打开看）
+uv run baseline-play opendoge flat --device cuda:0 --num-envs 1
+
+# 训练平地速度跟踪
+uv run train LainLab-OpenDoge-Flat --env.scene.num-envs 4096
+
+# 导出 ONNX
+uv run opendoge-export LainLab-OpenDoge-Flat --checkpoint <ckpt> --output policy.onnx
 ```
 
 **读什么**：
-- `legged_gym/envs/opendoge/`：OpenDoge 训练配置（重点）
-- `rsl_rl/rsl_rl/modules/HIMActorCritic.py`：LSTM Actor-Critic 实现
-- `tools/mujoco_ik/`：IK 步态控制器（如果暂时不做 RL，可以从这里入手）
 
-**产出物**：能在 Isaac Gym 里看到 OpenDoge 训练收敛
+- `src/tasks/robots/opendoge/`：OpenDoge 任务注册与 profile；
+- `src/tasks/velocity/core.py`：共享速度跟踪 MDP；
+- `src/tasks/{getup,handstand,jump,multiskill}/`：起身、倒立、跳跃、多技能；
+- `src/baseline/opendoge/{flat,rough,getup,skills}/`：4 个可直接回放的 baseline；
+- `docs/opendoge_multiskill.md`：单策略多技能的完整设计与验收。
 
-### 顺序 4：clone OpenDoge_deploy（20 分钟）
+<Callout title="分支不要选错" type="warn">
+  `mjlab` 是当前默认分支和主线；`isaacgym` 只保留原 Isaac Gym + HIMLoco 训练栈，用于复现历史结果和对照。两套命令不通用，教程后续默认 `mjlab`。
+</Callout>
 
-**仓库大小**：几百 MB（含 ONNX 模型 + MuJoCo 资源）
+**产出物**：能回放 baseline，能在 Viser 里看到 OpenDoge 行走。
 
-**为什么排第四**：部署依赖训练产物（ONNX），先有 ONNX 才有 Sim2Sim。
-
-**步骤**：
+### 顺序 5：clone OpenDoge_deploy（实机运行时 + Sim2Sim）
 
 ```bash
 git clone https://github.com/OpenDogeRobotics/OpenDoge_deploy.git
 cd OpenDoge_deploy
-conda activate himloco
-python deploy/deploy_mujoco/deploy_opendoge.py \
-    --onnx onnx/flat_opendoge_9000_omni.onnx
-```
 
-**读什么**：
-- `deploy/deploy_mujoco/deploy_opendoge.py`：Sim2Sim 主程序
-- `deploy/deploy_mujoco/configs/opendoge.yaml`：PD 增益、观测缩放
-- `onnx/`：4 个预训练模型（推荐 `flat_opendoge_9000_omni.onnx`）
-
-**产出物**：能在 MuJoCo 里用键盘控制 OpenDoge 走
-
-### 顺序 5：clone OpenDoge_firmware（30 分钟）
-
-**仓库大小**：几十 MB
-
-**为什么排第五**：固件是实机部署的部分，只有你真的要做硬件才需要深读。
-
-**步骤**：
-
-```bash
-git clone https://github.com/OpenDogeRobotics/OpenDoge_firmware.git
-cd OpenDoge_firmware
 ./scripts/setup_onnx.sh
-./scripts/setup_can.sh    # 需要 USB2CAN 硬件
-./scripts/start_robot.sh dry   # dry-run 模式，无需硬件
+export ONNXRUNTIME_ROOT=$(realpath build/deps/onnxruntime)
+colcon build --symlink-install --packages-select opendoge_deploy
+source install/setup.bash
 ```
 
-**读什么**：
-- `src/opendoge_deploy/src/main.cpp`：状态机、控制循环
-- `src/opendoge_deploy/src/el05_socketcan.cpp`：电机协议
-- `src/opendoge_deploy/src/onnx_policy.cpp`：ONNX 推理
-- `scripts/start_robot.sh`：启动脚本
-
-**产出物**：能在 dry-run 模式下完整跑通控制循环
-
-### 顺序 6（按需）：clone OpenDoge_hardware
-
-**仓库大小**：几百 MB（405 个 SolidWorks 零件 + 大型 STEP 文件）
-
-**为什么排最后**：硬件只在路径 A（学生参赛）和路径 C（要做物理实验）才需要 clone。仿真路径可以跳过。
-
-**步骤**：
+**先跑 Sim2Sim，不接硬件**：
 
 ```bash
-git clone https://github.com/OpenDogeRobotics/OpenDoge_hardware.git
-# 用 SolidWorks 或 FreeCAD 打开 mechanical/V1.0/ 全零件.STEP
+python3 sim2sim/deploy_mujoco.py \
+  --mode rl \
+  --policy policy/opendoge_flat.onnx
+```
+
+**上实机前按顺序验证**：
+
+```bash
+./scripts/start_robot.sh verify     # 检查 can0-3、IMU、手柄
+./scripts/start_robot.sh dry        # 无硬件 dry-run
+./scripts/start_robot.sh damping    # 实机阻尼/安全保持
+POLICY_PATH=policy/opendoge_flat.onnx ./scripts/start_robot.sh policy
 ```
 
 **读什么**：
-- `mechanical/V1.0/OpenDog/`：405 个零件文件
-- `datasheets/EL05使用说明书2600428.pdf`：电机说明书
-- `datasheets/dm-imu/`：IMU 资料
 
-**产出物**：能打印出关键测试件验证装配
+- `deploy/include/opendoge_deploy/types.hpp`：48 维契约、关节符号、默认姿态、PD；
+- `deploy/src/observer.cpp`：48 维观测构造；
+- `deploy/src/controller.cpp`：状态机、动作映射、目标限幅；
+- `deploy/src/onnx_policy.cpp`：ONNX 推理；
+- `deploy/configs/opendoge_deploy.conf`：关节方向/零位/限位、频率、安全阈值；
+- `docs/调试与上机操作手册.md`、`docs/上机问题与代码修改记录.md`：真实上机流程与踩坑。
+
+<Callout title="这不是 OpenDoge_firmware 的旧 ROS 链路" type="warn">
+  当前 `OpenDoge_deploy` 是非 ROS 的 C++17 单进程运行时。ROS / ros2_control 控制链已经移除，
+  只有 `OpenDoge_description` 还保留 ROS 1 可视化 launch。旧教程里的 `OpenDoge_firmware/src/...` 路径已经过时。
+</Callout>
+
+**产出物**：能在 MuJoCo 里跑通 48 维策略，能完成 dry-run / damping。
+
+### 顺序 6：浏览器仿真器（可选）
+
+```bash
+git clone https://github.com/OpenDogeRobotics/OpenDogeRobotics.github.io.git
+```
+
+也可以直接打开 [在线仿真器](https://opendogerobotics.github.io/)，选择策略，用 WASD / QE 或虚拟摇杆控制。它用于演示和快速对比，不作为训练验收标准。
 
 ---
 
-## 4.3 子仓库之间的依赖关系
+## 3. 子仓库之间的依赖关系
 
-把这六个仓库画成一张图，方便你理解它们是怎么协作的：
-
-```
-┌────────────────────────────────────────────────────┐
-│                       AI 层                          │
-│  ┌──────────────────────────────────────────────┐  │
-│  │  OpenDoge_train                              │  │
-│  │  (HIMLoco PPO + LSTM)                        │  │
-│  │  输入: OpenDoge_description 的 URDF/MJCF     │  │
-│  │  输出: ONNX 模型                              │  │
-│  └──────────────────────────────────────────────┘  │
-└─────────────────────┬──────────────────────────────┘
-                      │ ONNX
-                      ▼
-┌────────────────────────────────────────────────────┐
-│                    部署层                            │
-│  ┌──────────────────────────────────────────────┐  │
-│  │  OpenDoge_deploy                             │  │
-│  │  (MuJoCo Sim2Sim)                            │  │
-│  │  验证: ONNX 模型能否在 MuJoCo 走              │  │
-│  └──────────────────────────────────────────────┘  │
-│  ┌──────────────────────────────────────────────┐  │
-│  │  OpenDoge_firmware                           │  │
-│  │  (独立 C++ + SocketCAN)                       │  │
-│  │  部署: ONNX 模型 + EL05 电机 + DM-IMU-L1     │  │
-│  └──────────────────────────────────────────────┘  │
-└────────────────────────────────────────────────────┘
-                      │
-                      ▼
-┌────────────────────────────────────────────────────┐
-│                    硬件层                            │
-│  ┌─────────────────┐  ┌───────────────────────┐    │
-│  │OpenDoge_         │  │ OpenDoge_hardware     │    │
-│  │description       │  │ (SolidWorks + STEP)   │    │
-│  │(URDF/MJCF/STL)   │  │                       │    │
-│  └─────────────────┘  └───────────────────────┘    │
-└────────────────────────────────────────────────────┘
-```
+<RepoDependencies />
 
 **关键依赖**：
 
-- **OpenDoge_train → OpenDoge_description**：训练需要 URDF 和 MJCF
-- **OpenDoge_deploy → OpenDoge_train**：Sim2Sim 需要 ONNX 模型
-- **OpenDoge_firmware → OpenDoge_train**：实机部署需要 ONNX 模型
-- **OpenDoge_deploy → OpenDoge_description**：Sim2Sim 需要 MJCF 模型
-- **OpenDoge_firmware → OpenDoge_hardware**：实机部署需要真实硬件
-
-**独立可运行**：
-- OpenDoge_origin：纯文档，离线读
-- OpenDoge_description：仅需 ROS2 就能可视化
-- OpenDoge_hardware：仅需 SolidWorks/FreeCAD 就能看图
+- `OpenDoge_train` 自带 V1.1 MJCF 与 STL，不强制依赖 description 才能训练；
+- `OpenDoge_deploy` 的 Sim2Sim 需要 MuJoCo 模型和一份 ONNX 策略；
+- 实机部署需要硬件、EL05 电机、DM-IMU-L1、CHIWU 4×CAN 和 Orange Pi 5；
+- 浏览器仿真器需要导出的 ONNX，不依赖 Python 训练环境。
 
 ---
 
-## 4.4 OpenDoge 与其他开源四足项目的对比
+## 4. OpenDoge 与其他方案的对比
 
-如果你已经有别的真机、或者在做别的项目，这一节帮你判断"要不要切到 OpenDoge"。
+| 维度 | OpenDoge V1.1 | MIT Mini Cheetah | Unitree Go2 | Stanford Pupper | ANYmal / Spot |
+|------|---------------|------------------|-------------|-----------------|----------------|
+| 定位 | 教育级全栈 | 研究级高动态 | 商业整机 | 低成本教育 | 工业级 |
+| 开源程度 | 六仓库全栈开源 | 控制软件 + 公开资料 | SDK/训练代码，硬件闭源 | 硬件 + 软件开源 | SDK/研究软件，硬件闭源 |
+| 训练栈 | mjlab + RSL-RL | 自研/学术栈 | unitree_rl_gym / legged_gym | 基础步态 | 自研 + OCS2 |
+| 实机部署 | 非 ROS C++17 | 自研栈 | 商业 SDK | 树莓派/Arduino | 商业栈 |
+| 成本 | 万元级（BOM 待发布） | 高 | 1 万元级 | 数千元 | 数十万元级 |
+| 性能/可靠性 | 教育级，够用 | 高动态 | 商业级 | 入门级 | 工业级 |
+| 适合谁 | 想理解全栈的学生/工程师 | 有条件的实验室 | 想直接用真机的人 | 学生/爱好者 | 有预算的企业/实验室 |
 
-### OpenDoge vs MIT Mini Cheetah
-
-| 维度 | OpenDoge | Mini Cheetah |
-|------|----------|--------------|
-| 电机 | EL05/RobStride | 自研 T-Motor |
-| 单价 | ~400 元/个 | ~5000 元/个 |
-| 自由度 | 12 | 12 |
-| 软件栈 | HIMLoco（最新） | legged_gym（鼻祖）|
-| 中文资料 | ✅ | ❌ |
-| 购买渠道 | 国内电商 | 海外代购 |
-| 适合谁 | 学生/初学者 | 有预算的实验室 |
-
-**结论**：OpenDoge 是 Mini Cheetah 的中国教学版——硬件便宜一个数量级，但算法栈同样前沿。
-
-### OpenDoge vs Unitree Go2
-
-| 维度 | OpenDoge | Unitree Go2 |
-|------|----------|-------------|
-| 形态 | DIY 套件 | 整机商业 |
-| 售价 | 8000-15000 元 | 10000+ 元 |
-| 开源程度 | 完全开源 | 闭源（部分 SDK）|
-| 自由度 | 12 | 12 |
-| 训练栈 | HIMLoco | legged_gym |
-| 实机可靠性 | 自己调（高风险）| 商业级（高可靠）|
-| 适合谁 | 想学原理的 | 想直接用的 |
-
-**结论**：Go2 适合"我想做四足机器人但不想自己装配"，OpenDoge 适合"我想理解四足机器人的每一个细节"。
-
-### OpenDoge vs Spot / ANYmal
-
-这两个是工业级平台，价格 30-50 万人民币起步，不是学员项目。**学员阶段不要碰**——不是不好，是 ROI 太低。
+**结论**：OpenDoge 不是「更强的 Go2」，也不是「更便宜的 Spot」。它适合**想把每一层都跑通、愿意自己装配和调试**的人。
 
 ---
 
-## 4.5 选型的"避坑"清单
+## 5. 选型的避坑清单
 
-下面是过来人总结的 5 个最容易踩的坑，每个坑都附了具体避坑方法。
+### 坑 1：训练分支选错
 
-### 坑 1：先买硬件再学软件
+**现象**：照着旧文章执行 `conda env create -f himloco.yml`、`python legged_gym/scripts/train.py`，发现和最新文档对不上。
 
-**现象**：学员看到 OpenDoge 的 BOM 清单很兴奋，马上下单电机，等硬件到了发现软件还没装好，电机在抽屉里躺了 1 个月。
+**避坑**：当前主线是 `OpenDoge_train` 的 `mjlab` 分支，使用 `uv` + `mjlab`；`isaacgym` 分支只用于复现历史结果。
 
-**避坑**：按 4.2 的顺序，先 clone OpenDoge_origin 和 description，第 4 周再下单硬件。硬件到了之前用 OpenDoge_train 把软件链路打通。
+### 坑 2：拿 49 维旧策略喂 48 维运行时
 
-### 坑 2：clone 所有子仓库到同一个目录
+**现象**：加载 `opendoge_r5.onnx` 报输入维度不匹配，或加载成功但机器人行为异常。
 
-**现象**：把 6 个仓库都 git clone 到 `~/OpenDoge/` 下面，导致 Python 模块冲突、URDF 路径错乱、ONNX 模型找不到。
+**避坑**：当前运行时只接受 48 维策略，默认使用 `policy/opendoge_flat.onnx`；旧 49 维模型仅作历史保留。
 
-**避坑**：每个子仓库独立目录：
+### 坑 3：以为实机部署还依赖 ROS2
 
-```
-~/workspace/
-  OpenDoge_origin/         # 文档
-  OpenDoge_description/    # URDF
-  OpenDoge_train/          # 训练
-  OpenDoge_deploy/         # Sim2Sim
-  OpenDoge_firmware/       # 实机固件
-  OpenDoge_hardware/       # 机械图纸
-```
+**现象**：花时间装 ROS2、ros2_control、controller_manager，结果部署根本不用。
 
-### 坑 3：训练时不开 TensorBoard
+**避坑**：`OpenDoge_deploy` 是非 ROS 单进程；ROS 1 只用于 `OpenDoge_description` 的 RViz/Gazebo 可视化。
 
-**现象**：训练跑了几小时，最后只看终端打印的几行 loss 数字，等策略出了问题不知道是奖励函数不对还是域随机化不够。
+### 坑 4：第一次上电直接跑 policy
+
+**现象**：电机乱转、结构受损、IMU 数据异常。
+
+**避坑**：严格按 `verify → dry → damping → low-gain → policy`，首次上电悬挂或抬离地面；确认急停、限位、力矩限幅、CAN watchdog 都有效。
+
+### 坑 5：照着旧 BOM 直接下单
+
+**现象**：买到的电机/主控/IMU 与 V1.1 不一致，装配和固件配置对不上。
+
+**避坑**：V1.1 使用 EL05 6 N·m、DM-IMU-L1、CHIWU 4×CAN、Orange Pi 5；完整 BOM 尚未发布，采购前先读 `OpenDoge_hardware` 最新资料。
+
+### 坑 6：把所有仓库 clone 到同一个目录
+
+**现象**：Python 模块冲突、URDF 路径错乱、ONNX 模型找不到。
 
 **避坑**：
 
-```bash
-# 训练时另开一个终端
-tensorboard --logdir=logs/
-# 浏览器打开 http://localhost:6006
-# 重点关注: Episode_Reward / Episode_Length / Policy_Std
+```text
+~/workspace/
+  OpenDoge_origin/
+  OpenDoge_hardware/
+  OpenDoge_description/
+  OpenDoge_train/
+  OpenDoge_deploy/
+  OpenDogeRobotics.github.io/
 ```
-
-### 坑 4：ONNX 模型在 MuJoCo 里走得不稳就怀疑训练
-
-**现象**：导出 ONNX 后在 MuJoCo 里看到狗子抖、慢、不稳，立刻回训练栈改奖励函数，改了几次发现没改善。
-
-**避坑**：先检查 PD 参数对齐：
-
-| 参数 | 部署值 | 训练值 | 一致？ |
-|------|--------|--------|------|
-| kp | 12.0 | 12.0 | ✅ |
-| kd | 0.5 | 0.5 | ✅ |
-| action_scale | 0.30 | 0.30 | ✅ |
-| init_base_height | 0.15 m | 0.15 m | ✅ |
-
-只有 PD 参数对齐了，再回去怀疑训练。
-
-### 坑 5：实机调试时不打开 dry-run 模式
-
-**现象**：第一次烧固件就直接连真机，结果电机乱转、IMU 数据飞了、整个 ROS 系统卡死。
-
-**避坑**：先用 dry-run 模式跑通整个控制循环：
-
-```bash
-./scripts/start_robot.sh dry
-```
-
-dry-run 模式用虚拟 CAN（vCAN），不连真实电机，能完整验证状态机、ONNX 推理、控制循环的逻辑。
 
 ---
 
 ## 本章小结
 
-这一章我们给了三件具体的东西：
+1. **为什么是 OpenDoge**——全栈开源、训练/部署共用 48 维契约、mjlab 主线、非 ROS C++ 部署、浏览器仿真。
+2. **clone 顺序**——origin → hardware → description → train（mjlab）→ deploy → 浏览器仿真器。
+3. **六个坑**——分支混用、49/48 维不兼容、ROS 依赖、上机顺序、旧 BOM、目录混放。
 
-1. **为什么是 OpenDoge**——全栈开源、针对中国学员、HIMLoco 训练栈、独立 C++ 部署
-2. **六个子仓库的 clone 顺序**——origin → description → train → deploy → firmware → hardware
-3. **5 个常见坑的避坑方法**——先软件后硬件、独立目录、开 TensorBoard、PD 对齐、dry-run 优先
-
-下一章 [1.5 工具栈准备](/docs/01-quick-start/toolchain-prep) 我们会基于 OpenDoge 项目的实际工具栈，给你一份手把手的开发环境搭建指南——从操作系统到第一次跑通仿真，每一步都给具体命令。
+下一章 [工具栈准备](/docs/01-quick-start/toolchain-prep) 会给出 mjlab 训练环境与非 ROS 部署环境的手把手搭建步骤。

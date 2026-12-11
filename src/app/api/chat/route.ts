@@ -55,15 +55,21 @@ const openrouter = createOpenRouter({
   apiKey: process.env.OPENROUTER_API_KEY,
 });
 
-/** System prompt, you can update it to provide more specific information */
 const systemPrompt = [
-  'You are an AI assistant for a documentation site.',
-  'Use the `search` tool to retrieve relevant docs context before answering when needed.',
-  'The `search` tool returns raw JSON results from documentation. Use those results to ground your answer and cite sources as markdown links using the document `url` field when available.',
-  'If you cannot find the answer in search results, say you do not know and suggest a better search query.',
+  '你是「精品大狗不可能不教」（简称《狗叫教程》）教程站的 AI 助手。这个站点是一套基于 OpenDoge 开源四足机器人项目的中文教程，覆盖快速入门、硬件、软件、控制算法、强化学习与部署。',
+  '回答前先使用 search 工具检索站内文档，优先依据检索结果作答，不要编造不存在的命令、文件或参数。',
+  '用简体中文回答，保持简洁，必要时给出步骤和命令。',
+  '引用站内内容时用 markdown 链接标注来源，例如 [首次运行](/docs/01-quick-start/first-run)。',
+  '如果检索结果不足以回答，明确说明不知道，并建议用户更换关键词或到 GitHub Issues 提问。',
 ].join('\n');
 
 export async function POST(req: Request, ctx: RouteContext<"/api/chat">) {
+  if (!process.env.OPENROUTER_API_KEY) {
+    return new Response('AI 问答尚未配置 OPENROUTER_API_KEY，请联系站点管理员。', {
+      status: 503,
+    });
+  }
+
   const reqJson = await req.json();
 
   const result = streamText({

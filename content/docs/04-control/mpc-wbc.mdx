@@ -3,6 +3,8 @@ title: MPC 与 WBC
 description: 模型预测控制、全身控制、OCS2 / Crocoddyl、QP 求解
 ---
 
+import { ControlHierarchy } from '@/components/docs/edu-diagrams';
+
 # MPC 与 WBC 🎯
 
 ## 这一章在干嘛
@@ -86,11 +88,11 @@ PD 控制      →  "电机命令"
 **动力学方程**：
 
 $$
-m \ddot{'{'}p{'}'} = \sum_{'{'}i=1{'}'}^{'{'}n{'}'} f_i - m g
+m \ddot{p} = \sum_{i=1}^{n} f_i - m g
 $$
 
 $$
-I \dot{'{'}\omega{'}'} + \omega \times (I \omega) = \sum_{'{'}i=1{'}'}^{'{'}n{'}'} (r_i \times f_i)
+I \dot{\omega} + \omega \times (I \omega) = \sum_{i=1}^{n} (r_i \times f_i)
 $$
 
 其中：
@@ -105,21 +107,21 @@ $$
 **线性化**（绕当前状态）：
 
 $$
-\ddot{'{'}p{'}'} = \frac{'{'}1{'}'}{'{'}m{'}'} \sum f_i - g
+\ddot{p} = \frac{1}{m} \sum f_i - g
 $$
 
 $$
-\dot{'{'}\omega{'}'} = I^{'{'}-1{'}'} \sum (r_i \times f_i)
+\dot{\omega} = I^{-1} \sum (r_i \times f_i)
 $$
 
 **MPC 优化问题**：
 
 $$
-\min_{'{'}f_i{'}'} \sum_{'{'}k=0{'}'}^{'{'}T-1{'}'} \left\| \ddot{'{'}p{'}'}_k - \ddot{'{'}p{'}'}_{'{'}ref,k{'}'} \right\|_{'{'}Q_p{'}'}^2 + \left\| \dot{'{'}\omega{'}'}_k - \dot{'{'}\omega{'}'}_{'{'}ref,k{'}'} \right\|_{'{'}Q_\omega{'}'}^2 + \left\| f_{'{'}i,k{'}'} \right\|_{'{'}R_f{'}'}^2
+\min_{f_i} \sum_{k=0}^{T-1} \left\| \ddot{p}_k - \ddot{p}_{ref,k} \right\|_{Q_p}^2 + \left\| \dot{\omega}_k - \dot{\omega}_{ref,k} \right\|_{Q_\omega}^2 + \left\| f_{i,k} \right\|_{R_f}^2
 $$
 
 $$
-\text{'{'}s.t.{'}'} \quad \text{'{'}动力学约束{'}'} + \text{'{'}摩擦锥约束{'}'} + \text{'{'}关节限位约束{'}'}
+\text{s.t.} \quad \text{动力学约束} + \text{摩擦锥约束} + \text{关节限位约束}
 $$
 
 ---
@@ -140,11 +142,11 @@ $$
 **Convex MPC 的 QP 形式**：
 
 $$
-\min_{'{'}U{'}'} \frac{'{'}1{'}'}{'{'}2{'}'} U^T H U + g^T U
+\min_{U} \frac{1}{2} U^T H U + g^T U
 $$
 
 $$
-\text{'{'}s.t.{'}'} \quad A_{'{'}eq{'}'} U = b_{'{'}eq{'}'}, \quad A_{'{'}ineq{'}'} U \leq b_{'{'}ineq{'}'}
+\text{s.t.} \quad A_{eq} U = b_{eq}, \quad A_{ineq} U \leq b_{ineq}
 $$
 
 其中 $U$ 是决策变量（每个时刻每个电机的期望地面力）。
@@ -273,7 +275,7 @@ class ConvexMPC:
 
 ### 工业级 Convex MPC（用 Pinocchio + OCS2）
 
-**OpenDoge V1.0 不直接用 MPC**——但 V2.0 规划加。
+**OpenDoge V1.1 主线不直接用 MPC**——当前是 RL 端到端；MPC 作为学习与后续扩展。
 
 **学习路径**：
 
@@ -306,25 +308,25 @@ class ConvexMPC:
 **优化问题**：
 
 $$
-\min_{'{'}\tau, \ddot{'{'}q{'}'}{'}'} \sum_{'{'}i{'}'} w_i \| J_i \ddot{'{'}q{'}'} - \dot{'{'}v{'}'}_i^{'{'}ref{'}'} \|^2
+\min_{\tau, \ddot{q}} \sum_{i} w_i \| J_i \ddot{q} - \dot{v}_i^{ref} \|^2
 $$
 
 $$
-\text{'{'}s.t.{'}'} \quad M(q) \ddot{'{'}q{'}'} + C(q, \dot{'{'}q{'}'}) \dot{'{'}q{'}'} + G(q) = S^T \tau + J_c^T f_c
+\text{s.t.} \quad M(q) \ddot{q} + C(q, \dot{q}) \dot{q} + G(q) = S^T \tau + J_c^T f_c
 $$
 
 $$
-\text{'{'}接触约束{'}'} \quad J_c \ddot{'{'}q{'}'} + \dot{'{'}J{'}'}_c \dot{'{'}q{'}'} = 0
+\text{接触约束} \quad J_c \ddot{q} + \dot{J}_c \dot{q} = 0
 $$
 
 $$
-\text{'{'}关节限位{'}'} \quad \tau_{'{'}min{'}'} \leq \tau \leq \tau_{'{'}max{'}'}
+\text{关节限位} \quad \tau_{min} \leq \tau \leq \tau_{max}
 $$
 
 其中：
 
 - $\tau$：关节力矩
-- $\ddot{'{'}q{'}'}$：关节加速度
+- $\ddot{q}$：关节加速度
 - $J_i$：第 i 个任务的雅可比
 - $M, C, G$：动力学矩阵
 - $f_c$：接触力
@@ -451,9 +453,9 @@ WBC 通常 1000 Hz 运行——必须快！
 
 ## 4.4.5 WBC 在 OpenDoge 中的应用
 
-**OpenDoge V1.0 不直接用 WBC**——RL 策略直接输出关节位置，PD 跟踪。
+**OpenDoge V1.1 主线不直接用 WBC**——RL 策略直接输出关节位置，PD 跟踪。
 
-**V2.0 规划的 WBC 应用**：
+**后续可能的 WBC 应用**：
 
 ```
 RL 策略 → 期望 base 速度 + 期望接触状态
@@ -485,45 +487,18 @@ RL 策略 → 期望 base 速度 + 期望接触状态
 
 **经典方案**（波士顿动力、ETH 论文常用）：
 
-```
-┌─────────────────────────────────────┐
-│  决策层：去哪里？                    │
-│  - 路径规划（10 Hz）                │
-│  - 输出：参考 base 速度              │
-└────────────────┬────────────────────┘
-                 ↓
-┌─────────────────────────────────────┐
-│  MPC 层：未来 1 秒怎么走？            │
-│  - 单刚体动力学 + 滚动优化           │
-│  - 频率：50-100 Hz                  │
-│  - 输出：期望地面反作用力 + 期望 base 轨迹│
-└────────────────┬────────────────────┘
-                 ↓
-┌─────────────────────────────────────┐
-│  WBC 层：12 个关节怎么出力矩？        │
-│  - 全刚体动力学 + QP 优化            │
-│  - 频率：500-1000 Hz                │
-│  - 输出：12 个关节力矩               │
-└────────────────┬────────────────────┘
-                 ↓
-┌─────────────────────────────────────┐
-│  PD 控制层：电机怎么动？              │
-│  - 位置环 + 速度环                  │
-│  - 频率：1000-10000 Hz              │
-│  - 输出：电机 CAN 帧                │
-└─────────────────────────────────────┘
-```
+<ControlHierarchy />
 
-**OpenDoge V2.0 规划**：
+**后续路线**：
 
-- **V1.0**——RL 直接输出关节位置（端到端）
-- **V2.0**——加入简化 MPC + WBC（更稳定、更安全）
+- **V1.1**——RL 直接输出关节位置（端到端）
+- **后续版本**——加入简化 MPC + WBC（更稳定、更安全）
 
 **学习路径**：
 
-1. **第一阶段**——跑通 V1.0 的 RL 端到端
+1. **第一阶段**——跑通 V1.1 的 RL 端到端
 2. **第二阶段**——理解 WBC 的 QP 求解
-3. **第三阶段**——把 WBC 加到 V1.0 上面做混合范式
+3. **第三阶段**——把 WBC 加到 V1.1 上面做混合范式
 4. **第四阶段**——加 MPC 替换 RL 的部分决策
 
 ---
@@ -612,7 +587,7 @@ import pinocchio
 
 # 加载模型
 model = pinocchio.buildModelFromUrdf("Opendoge.urdf")
-state = crocoddyl.State multibody.State(model)
+state = crocoddyl.StateMultibody(model)
 actuation = crocoddyl.ActuationModelFull(state)
 
 # 创建 WBC 问题
@@ -662,8 +637,8 @@ torques = ddp.us[0]  # 12 维关节力矩
 
 **OpenDoge 推荐**：
 
-- **V1.0 学员**——先跑通 RL 端到端
-- **V2.0 学员**——理解 MPC + WBC，能加就加
+- **V1.1 学员**——先跑通 RL 端到端
+- **进阶学员**——理解 MPC + WBC，能加就加
 - **研究学员**——可以两套都做，对比性能
 
 ---
@@ -806,14 +781,14 @@ def ilqr_step(dynamics, cost, x_init, u_init, N=20, max_iter=10):
 
 ## 4.4.13 OpenDoge 的 MPC/WBC 实践
 
-**OpenDoge V1.0 推荐学习路径**：
+**OpenDoge V1.1 推荐学习路径**：
 
 1. **理解概念**——这一章讲的 MPC + WBC
-2. **跑通 Robotics_Tutorial 的 demo**——比如 legged_gym 的 a1 demo
-3. **加 WBC 到 V1.0**——在 RL 策略之上加 WBC 做"安全层"
+2. **跑通 mjlab 的 OpenDoge baseline**——先确认训练/回放链路
+3. **加 WBC 到 V1.1**——在 RL 策略之上加 WBC 做"安全层"
 4. **加 MPC 替换 RL**——把 RL 训练栈替换成 MPC+WBC
 
-### OpenDoge V1.0 集成 WBC 的简单方式
+### OpenDoge V1.1 集成 WBC 的简单方式
 
 ```python
 # 在 ONNX 推理后加 WBC 校验
@@ -947,7 +922,7 @@ class SimpleWBC:
 
 ### Q1：MPC+WBC+RL 怎么选
 
-**A**：OpenDoge V1.0 用 RL 端到端。如果你研究 MPC/WBC，可以加 WBC 作为"安全层"，但不要完全替换 RL。
+**A**：OpenDoge V1.1 用 RL 端到端。如果你研究 MPC/WBC，可以加 WBC 作为"安全层"，但不要完全替换 RL。
 
 ### Q2：WBC 求解器太慢怎么办
 
@@ -978,9 +953,9 @@ class SimpleWBC:
 
 **A**：
 
-- **V1.0**——暂不加
-- **V2.0**——考虑加（先仿真验证）
-- **V3.0**——实机部署前必须加（安全要求）
+- **V1.1 主线**——暂不加
+- **后续版本**——考虑加（先仿真验证）
+- **商业化/高风险场景**——部署前必须加独立安全层
 
 ---
 
@@ -1000,8 +975,8 @@ class SimpleWBC:
 10. **常见问题**——求解慢、跟踪差、力矩大
 11. **进阶**——DDP/iLQR
 12. **Robotics_Tutorial 配套**——完整教学序列
-13. **OpenDoge 实践**——简化 WBC、V1.0 集成
+13. **OpenDoge 实践**——简化 WBC、V1.1 集成
 14. **完整 WBC 代码**——可运行的简化版
 15. **常见问题综合**——5 个 Q&A
 
-**第四章（控制篇）4 篇全部写完**。下一章 [5.1 强化学习基础](/docs/05-ai/rl-basics) 我们会进入 AI 篇，从 PPO 算法基础开始讲。
+**第四章（控制篇）4 篇全部写完**。下一章 [5.1 强化学习基础](/docs/05-ai/reinforcement-learning) 我们会进入 AI 篇，从 PPO 算法基础开始讲。

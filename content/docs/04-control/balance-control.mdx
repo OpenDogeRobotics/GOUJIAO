@@ -3,6 +3,13 @@ title: 平衡控制与状态估计
 description: ZMP、SLIP 模型、IMU+关节编码器 EKF 融合、质心控制
 ---
 
+import {
+  BalanceBound,
+  BalanceFour,
+  BalanceSpring,
+  BalanceTrot,
+} from '@/components/docs/edu-diagrams';
+
 # 平衡控制与状态估计 ⚖️
 
 ## 这一章在干嘛
@@ -38,41 +45,24 @@ description: ZMP、SLIP 模型、IMU+关节编码器 EKF 融合、质心控制
 ### 不同步态的支撑多边形
 
 **4 条腿都着地**（Walk 步态静止时）：
-```
-        FL ●─────────────● FR
-           │             │
-           │  base_link  │
-           │     ● CoM   │
-           │             │
-        RL ●─────────────● RR
-```
+
+<BalanceFour />
 
 支撑多边形 = 整个矩形
 
-**3 条腿着地**（Trot 步态，FL+RR 着地，FR+RL 摆动）：
-```
-            FL ●         ● FR (摆动)
-               │         │
-               │   base  │
-               │         │
-            RL ●         ● RR (摆动)
-```
+**对角腿着地**（Trot 步态，FL+RR 着地，FR+RL 摆动）：
 
-支撑多边形 = FL-RR 连线形成的三角形
+<BalanceTrot />
 
-**2 条腿着地**（Bound 步态，FL+FR 着地，RL+RR 摆动）：
-```
-            FL ●─────────● FR
-                       │
-                       │ base
-                       │
-            RL ●         ● RR
-            (摆动)    (摆动)
-```
+支撑区域 = FL-RR 支撑线，靠动态平衡工作
 
-支撑多边形 = FL-FR 线段（退化为线段，理论上不稳定）
+**前后腿着地**（Bound 步态，FL+FR 着地，RL+RR 摆动）：
 
-**结论**：至少 3 条腿着地才能保证静态稳定。Trot 和 Walk 满足，Pace 和 Bound 理论上不稳定但动态平衡可以工作。
+<BalanceBound />
+
+支撑区域 = FL-FR 线段（退化为线段，理论上不稳定）
+
+**结论**：至少 3 条腿着地才能保证静态稳定；Trot/Bound 等两足支撑步态必须依赖动态平衡。
 
 ---
 
@@ -85,7 +75,7 @@ description: ZMP、SLIP 模型、IMU+关节编码器 EKF 融合、质心控制
 对于四足机器人：
 
 $$
-p_{'{'}ZMP{'}'} = \frac{'{'}\sum_{'{'}i=1{'}'}^{'{'}n{'}'} f_i \cdot p_i + (m \cdot g \cdot p_{'{'}CoM{'}'}){'}'}{'{'}\sum_{'{'}i=1{'}'}^{'{'}n{'}'} f_i{'}'}
+p_{ZMP} = \frac{\sum_{i=1}^{n} f_i \cdot p_i + (m \cdot g \cdot p_{CoM})}{\sum_{i=1}^{n} f_i}
 $$
 
 其中：
@@ -94,7 +84,7 @@ $$
 - $p_i$：第 i 条腿的足端位置
 - $m$：机器人总质量
 - $g$：重力加速度
-- $p_{'{'}CoM{'}'}$：质心位置
+- $p_{CoM}$：质心位置
 
 ### 稳定性判据
 
@@ -131,7 +121,7 @@ print(is_stable((0.5, 0.0), polygon))  # False
 
 ### ZMP 在 OpenDoge 中的应用
 
-**ZMP 的局限**：实际计算 ZMP 需要知道每条腿的地面反作用力，这要求有力传感器。**OpenDoge V1.0 没有足底力传感器**——所以用近似方法：
+**ZMP 的局限**：实际计算 ZMP 需要知道每条腿的地面反作用力，这要求有力传感器。**OpenDoge V1.1 没有足底力传感器**——所以用近似方法：
 
 ```python
 def approximate_zmp(coz_position, foot_positions, foot_contacts):
@@ -161,7 +151,7 @@ def approximate_zmp(coz_position, foot_positions, foot_contacts):
     return zmp
 ```
 
-**真正的 ZMP 控制**是 OpenDoge V2.0 的方向。
+**真正的 ZMP 控制**属于后续扩展方向。
 
 ---
 
@@ -171,14 +161,7 @@ def approximate_zmp(coz_position, foot_positions, foot_contacts):
 
 ### 模型结构
 
-```
-         ● CoM
-        ╱│╲
-       ╱ │ ╲  ← 虚拟弹簧（腿）
-      ╱  │  ╲
-     ╱   │   ╲
-    ●───────────  ← 地面（足端）
-```
+<BalanceSpring />
 
 **假设**：
 
@@ -189,19 +172,19 @@ def approximate_zmp(coz_position, foot_positions, foot_contacts):
 ### 动力学方程
 
 $$
-m \ddot{'{'}x{'}'}_{'{'}CoM{'}'} = -k (L_0 - L) \sin\theta + f_{'{'}ext,x{'}'}
+m \ddot{x}_{CoM} = -k (L_0 - L) \sin\theta + f_{ext,x}
 $$
 
 $$
-m \ddot{'{'}z{'}'}_{'{'}CoM{'}'} = -k (L_0 - L) \cos\theta + f_{'{'}ext,z{'}'}
+m \ddot{z}_{CoM} = -k (L_0 - L) \cos\theta + f_{ext,z}
 $$
 
 $$
-L = \sqrt{'{'}x_{'{'}CoM{'}'}^2 + z_{'{'}CoM{'}'}^2{'}'}
+L = \sqrt{x_{CoM}^2 + z_{CoM}^2}
 $$
 
 $$
-\theta = \arctan2(x_{'{'}CoM{'}'}, z_{'{'}CoM{'}'})
+\theta = \operatorname{arctan2}(x_{CoM}, z_{CoM})
 $$
 
 其中 $L_0$ 是腿的自然长度，$k$ 是弹簧刚度，$L$ 是当前腿长。
@@ -292,11 +275,11 @@ def attitude_control(roll, pitch, roll_vel, pitch_vel):
 
 ### SLIP 在 OpenDoge 中的应用
 
-**OpenDoge V1.0 不直接用 SLIP**，但 SLIP 思想体现在：
+**OpenDoge V1.1 不直接用 SLIP**，但 SLIP 思想体现在：
 
 - **训练奖励函数**——鼓励"质心稳定 + 躯干水平"
-- **简化模型**——legged_gym 用简化物理模型
-- **MPC 控制器**——OpenDoge V2.0 可能加
+- **简化模型**——mjlab / MuJoCo 用简化物理模型
+- **MPC 控制器**——后续可选扩展
 
 ---
 
@@ -328,16 +311,16 @@ OpenDoge 的状态向量（19 维）：
 
 $$
 x = 
-\begin{'{'}bmatrix{'}'}
-p_{'{'}base{'}'} \\ q_{'{'}base{'}'} \\ v_{'{'}base{'}'} \\ \omega_{'{'}base{'}'} \\ \theta_{'{'}joint{'}'}
-\end{'{'}bmatrix{'}'}
+\begin{bmatrix}
+p_{base} \\ q_{base} \\ v_{base} \\ \omega_{base} \\ \theta_{joint}
+\end{bmatrix}
 $$
 
-- $p_{'{'}base{'}'}$（3）：base 位置
-- $q_{'{'}base{'}'}$（4）：base 姿态四元数
-- $v_{'{'}base{'}'}$（3）：base 线速度
-- $\omega_{'{'}base{'}'}$（3）：base 角速度
-- $\theta_{'{'}joint{'}'}$（12）：12 个关节角度（已知，不需要估计）
+- $p_{base}$（3）：base 位置
+- $q_{base}$（4）：base 姿态四元数
+- $v_{base}$（3）：base 线速度
+- $\omega_{base}$（3）：base 角速度
+- $\theta_{joint}$（12）：12 个关节角度（已知，不需要估计）
 
 总维度 = 3 + 4 + 3 + 3 = 13 维（关节角度已知，13 维足够）
 
@@ -676,7 +659,7 @@ class BalanceController:
 | 调参难度 | 极高 | 中 |
 | 性能上限 | 中 | 高 |
 
-**OpenDoge V1.0 推荐**：
+**OpenDoge V1.1 推荐**：
 
 - **优先用 RL**——训练栈会自己学会平衡
 - **EKF 状态估计仍然要**——RL 需要准确的 base 状态作为输入
@@ -861,7 +844,7 @@ class ESKFStateEstimator:
 
 ## 4.3.12 OpenDoge 的状态估计实践
 
-**OpenDoge V1.0 默认状态估计**：
+**OpenDoge V1.1 默认状态估计**：
 
 - **训练时**——仿真器直接提供完美的 base 状态（无需估计）
 - **部署时**——用 IMU + 关节编码器做简单滤波
@@ -870,7 +853,7 @@ class ESKFStateEstimator:
 
 ```python
 class SimpleStateEstimator:
-    """OpenDoge V1.0 简化状态估计器"""
+    """OpenDoge V1.1 简化状态估计器"""
     
     def __init__(self):
         self.base_height = 0.20

@@ -3,6 +3,8 @@ title: 强化学习基础
 description: MDP、PPO 算法、奖励函数设计、域随机化——让狗子"自己学会走"
 ---
 
+import { RlLoop, TensorBoardTree } from '@/components/docs/edu-diagrams';
+
 # 强化学习基础 🎓
 
 ## 这一章在干嘛
@@ -33,7 +35,7 @@ description: MDP、PPO 算法、奖励函数设计、域随机化——让狗子
 - **泛化能力**——域随机化让策略适应多种场景
 - **硬件成本下降**——一张 RTX 4090 就能训练
 
-**OpenDoge V1.0 默认范式**——HIMLoco（PPO + LSTM），无需 MPC/WBC。
+**OpenDoge V1.1 默认范式**——mjlab 1.6 + RSL-RL PPO，MLP actor-critic；不需要先搭 MPC/WBC 才能学行走。
 
 ---
 
@@ -47,18 +49,7 @@ description: MDP、PPO 算法、奖励函数设计、域随机化——让狗子
 
 **RL 流程**：
 
-```
-环境 ──(obs)──> 智能体
-                  │
-                  ↓
-              策略网络
-                  │
-                  ↓
-              action (12 维关节位置)
-                  │
-                  ↓
-环境 <──(reward)── 物理仿真
-```
+<RlLoop />
 
 ### 马尔可夫决策过程（MDP）
 
@@ -72,9 +63,9 @@ description: MDP、PPO 算法、奖励函数设计、域随机化——让狗子
 
 **OpenDoge 的 MDP 定义**：
 
-- **S**：45 维观测（关节位置/速度、IMU、命令）
+- **S**：48 维本体感知（线/角速度、重力投影、关节位置/速度、上一帧动作、命令）
 - **A**：12 维目标关节位置偏移
-- **P**：Isaac Gym 物理仿真（固定）
+- **P**：mjlab / MuJoCo-Warp 物理仿真
 - **R**：复合奖励函数（见 5.1.4）
 - **γ**：0.99
 
@@ -82,9 +73,9 @@ description: MDP、PPO 算法、奖励函数设计、域随机化——让狗子
 
 **策略** $\pi(a|s)$：状态到动作的映射
 
-**价值** $V^\pi(s) = E[\sum_{'{'}t=0{'}'}^\infty \gamma^t r_t | s_0 = s, \pi]$：从状态 s 出发，遵循策略 π 能获得的累计回报
+**价值** $V^\pi(s) = E[\sum_{t=0}^\infty \gamma^t r_t | s_0 = s, \pi]$：从状态 s 出发，遵循策略 π 能获得的累计回报
 
-**Q 函数** $Q^\pi(s, a) = E[\sum_{'{'}t=0{'}'}^\infty \gamma^t r_t | s_0 = s, a_0 = a, \pi]$：在状态 s 采取动作 a 后遵循策略 π 能获得的累计回报
+**Q 函数** $Q^\pi(s, a) = E[\sum_{t=0}^\infty \gamma^t r_t | s_0 = s, a_0 = a, \pi]$：在状态 s 采取动作 a 后遵循策略 π 能获得的累计回报
 
 **优势** $A(s, a) = Q(s, a) - V(s)$：动作 a 比平均好多少
 
@@ -97,10 +88,10 @@ description: MDP、PPO 算法、奖励函数设计、域随机化——让狗子
 **核心思想**——限制策略更新幅度：
 
 $$
-L^{'{'}CLIP{'}'}(\theta) = \mathbb{'{'}E{'}'}_t \left[ \min\left( r_t(\theta) A_t, \text{'{'}clip{'}'}(r_t(\theta), 1-\epsilon, 1+\epsilon) A_t \right) \right]
+L^{CLIP}(\theta) = \mathbb{E}_t \left[ \min\left( r_t(\theta) A_t, \text{clip}(r_t(\theta), 1-\epsilon, 1+\epsilon) A_t \right) \right]
 $$
 
-其中 $r_t(\theta) = \frac{'{'}\pi_\theta(a_t|s_t){'}'}{'{'}\pi_{'{'}\theta_{'{'}old{'}'}{'}'}(a_t|s_t){'}'}$ 是新旧策略的概率比。
+其中 $r_t(\theta) = \frac{\pi_\theta(a_t|s_t)}{\pi_{\theta_{old}}(a_t|s_t)}$ 是新旧策略的概率比。
 
 **为什么用 clip**：
 
@@ -111,11 +102,11 @@ $$
 **PPO 的完整损失**：
 
 $$
-L^{'{'}PPO{'}'} = L^{'{'}CLIP{'}'} - c_1 L^{'{'}VF{'}'} + c_2 S[\pi_\theta](s_t)
+L^{PPO} = L^{CLIP} - c_1 L^{VF} + c_2 S[\pi_\theta](s_t)
 $$
 
-- $L^{'{'}CLIP{'}'}$：策略损失
-- $L^{'{'}VF{'}'}$：价值函数损失（均方误差）
+- $L^{CLIP}$：策略损失
+- $L^{VF}$：价值函数损失（均方误差）
 - $S[\pi_\theta](s_t)$：熵正则（鼓励探索）
 
 **典型超参数**：
@@ -161,70 +152,21 @@ for iteration = 1, 2, ...:
 
 ### PPO 实战：OpenDoge 训练栈
 
-**OpenDoge_train 用 HIMLoco 实现 PPO**：
+**OpenDoge_train 在 mjlab 的 RSL-RL PPO 上做薄适配**：
 
 ```python
-# OpenDoge_train/rsl_rl/rsl_rl/algorithms/ppo.py
-
-class PPO:
-    """HIMLoco 风格的 PPO"""
-    
-    def __init__(self, env, cfg):
-        self.env = env
-        self.cfg = cfg
-        
-        # 策略网络（带 LSTM）
-        self.actor_critic = HIMActorCritic(
-            obs_dim=env.obs_dim,
-            action_dim=env.action_dim,
-            hidden_dims=cfg.actor_hidden_dims,
-            lstm_hidden_size=cfg.lstm_hidden_size,
-        )
-        
-        # 优化器
-        self.optimizer = torch.optim.Adam(
-            self.actor_critic.parameters(),
-            lr=cfg.learning_rate,
-        )
-    
-    def update(self, rollouts):
-        """PPO 更新"""
-        # 1. 计算优势（GAE）
-        advantages = self.compute_gae(rollouts)
-        
-        # 2. 多轮训练
-        for epoch in range(self.cfg.num_epochs):
-            for batch in rollouts.get_batches():
-                # 前向传播
-                actions, log_probs, values, entropy = \
-                    self.actor_critic.act(batch.obs, batch.hidden)
-                
-                # 重要性采样比
-                ratio = torch.exp(log_probs - batch.log_probs)
-                
-                # PPO clip 损失
-                surr1 = ratio * batch.advantages
-                surr2 = torch.clamp(
-                    ratio, 1 - self.cfg.clip_param, 1 + self.cfg.clip_param
-                ) * batch.advantages
-                policy_loss = -torch.min(surr1, surr2).mean()
-                
-                # 价值损失
-                value_loss = (values - batch.returns).pow(2).mean()
-                
-                # 熵正则
-                entropy_loss = entropy.mean()
-                
-                # 总损失
-                loss = (policy_loss
-                        + self.cfg.value_loss_coef * value_loss
-                        - self.cfg.entropy_coef * entropy_loss)
-                
-                # 反向传播
-                self.optimizer.zero_grad()
-                loss.backward()
-                self.optimizer.step()
+# 训练超参集中在 src/tasks/rl.py，网络由 RSL-RL 构建
+# actor/critic: 512-256-128 ELU + 观测归一化
+# PPO: clip=0.2, epochs=5, minibatches=4, gamma=0.99, lam=0.95
+# 自适应学习率 1e-5 ~ 1e-2, num_steps_per_env=24
 ```
+
+**关键点**：
+
+- 观测是 48 维本体感知，不再需要 LSTM 记忆（mjlab 的 MLP 策略已经能走）；
+- `rsl_rl` 负责 PPO 更新，`src/tasks` 只定义 MDP 差异；
+- `src/baseline/opendoge/*` 提供可直接回放的 `model.pt` / `policy.onnx`；
+- 多技能任务用行为克隆，不走 PPO 微调。
 
 ---
 
@@ -243,7 +185,8 @@ class PPO:
 ### OpenDoge 典型奖励函数
 
 ```python
-# OpenDoge_train/legged_gym/envs/opendoge/opendoge_config.py
+# OpenDoge_train/src/tasks/robots/opendoge/velocity.py
+# + 共享 MDP：src/tasks/velocity/core.py
 class OpendogeRewards:
     def __init__(self):
         # === 任务奖励 ===
@@ -269,7 +212,7 @@ class OpendogeRewards:
         self.feet_contact_forces = -0.01 # 惩罚过大接触力
         
         # === 步态引导 ===
-        self.tracking_contacts_shaped_force = 0.0  # 可选：HIMLoco 风格接触奖励
+        self.tracking_contacts_shaped_force = 0.0  # 可选：接触相位奖励
 ```
 
 ### 奖励项详解
@@ -371,10 +314,10 @@ def reward_feet_air_time(self):
 
 **核心思想**：训练时故意加入各种随机化，让策略学会"应对任何情况"。
 
-**OpenDoge V1.0 的域随机化清单**：
+**OpenDoge 的域随机化清单**（mjlab 任务配置）：
 
 ```python
-# OpenDoge_train/legged_gym/envs/opendoge/opendoge_config.py
+# OpenDoge_train/src/tasks/velocity/core.py 与 src/tasks/robots/opendoge/*.py
 class OpendogeDomainRand:
     def __init__(self):
         # 物理参数随机化
@@ -465,86 +408,55 @@ class OpendogeDomainRand:
 
 ## 5.1.6 训练流程
 
-**完整训练流程**（OpenDoge V1.0）：
+**完整训练流程**（mjlab 主线）：
 
 ```bash
 # 1. 准备环境
-conda activate himloco
 cd ~/workspace/OpenDoge_train
-export PYTHONPATH=$PWD
+uv sync --extra cu128        # CPU 检查用 --extra cpu
+uv run list-envs
 
-# 2. 启动训练
-python legged_gym/scripts/train.py \
-    --task=opendoge \
-    --headless \
-    --num_envs=4096 \
-    --max_iterations=10000
+# 2. 回放 baseline，确认环境和 Viser 正常
+uv run baseline-play opendoge flat --device cuda:0 --num-envs 1
 
-# 3. 监控训练
-# 另一个终端
-tensorboard --logdir=logs/
+# 3. 启动训练
+uv run train LainLab-OpenDoge-Flat --env.scene.num-envs 4096
 
-# 4. 训练中可恢复
-python legged_gym/scripts/train.py \
-    --task=opendoge \
-    --resume \
-    --load_run=2026-06-13_15-30-00 \
-    --checkpoint=5000
+# 4. 回放训练产物
+uv run play LainLab-OpenDoge-Flat \
+  --checkpoint-file logs/.../model_1000.pt
 
-# 5. 测试训练好的策略
-python legged_gym/scripts/play.py \
-    --task=opendoge \
-    --load_run=2026-06-13_15-30-00
+# 5. 导出 48 维 ONNX
+uv run opendoge-export LainLab-OpenDoge-Flat \
+  --checkpoint <ckpt> --output policy.onnx
 
-# 6. 导出 ONNX
-python scripts/export_onnx.py \
-    --load_run=2026-06-13_15-30-00 \
-    --checkpoint=9000
-
-# 7. 验证 Sim2Sim
+# 6. Sim2Sim 验证
 cd ../OpenDoge_deploy
-python deploy/deploy_mujoco/deploy_opendoge.py \
-    --onnx onnx/flat_opendoge_9000_omni.onnx
+python3 sim2sim/deploy_mujoco.py \
+  --mode rl --policy /path/to/policy.onnx
 
-# 8. 部署到实机
-cd ../OpenDoge_firmware
-POLICY_PATH=path/to/model.onnx ./scripts/start_robot.sh policy
+# 7. 实机（先 dry → damping → low-gain）
+POLICY_PATH=policy/opendoge_flat.onnx ./scripts/start_robot.sh policy
 ```
 
 ### 训练时间预估
 
-| 平台 | 训练时间 | 备注 |
-|------|---------|------|
-| RTX 4090 (24GB) | 4-8 小时 | 4096 envs |
-| RTX 4080 (16GB) | 6-12 小时 | 2048 envs |
-| RTX 3090 (24GB) | 8-16 小时 | 2048 envs |
-| RTX 3060 (12GB) | 16-24 小时 | 1024 envs |
+| 任务 | 环境数 | 迭代 | 用时（参考） |
+|------|--------|------|--------------|
+| Handstand | 4096 | 1222（约收敛） | 约 13 分钟 |
+| Handstand 满预算 | 4096 | 4999 | 约 57 分钟 |
+| Jump 满预算 | 4096 | 3999–4999 | 约 35–65 分钟 |
+| 四技能 BC | — | 30 epoch | 约 7 分钟 |
 
-**注意**：这些时间假设 sim 频率 200 Hz、policy 频率 50-100 Hz。
+**注意**：时间取决于 GPU、CPU 和 `num_envs`；以 `logs/` 和终端输出为准。
+
+mjlab 的训练速度通常比旧 Isaac Gym 流程快很多，不要照搬旧文章的 4–8 小时估算。
 
 ### 训练监控
 
 **TensorBoard 看什么**：
 
-```
-Episode/Reward
-├── total_reward          ← 总体奖励（应该上升）
-├── tracking_lin_vel      ← 线速度跟踪（应该接近 0 误差）
-├── tracking_ang_vel      ← 角速度跟踪
-├── lin_vel_z             ← 垂直速度（应该小）
-├── ang_vel_xy            ← 横滚/俯仰角速度（应该小）
-├── flat_orientation      ← 姿态偏差（应该小）
-├── torques               ← 力矩（应该合理）
-└── dof_acc               ← 关节加速度
-
-Episode/Length
-└── episode_length        ← episode 长度（应该变长，说明不容易摔倒）
-
-Train
-├── Policy/mean           ← 策略损失
-├── Value/mean            ← 价值损失
-└── Entropy/mean          ← 熵（应该缓慢下降）
-```
+<TensorBoardTree />
 
 **训练健康 vs 不健康**：
 
@@ -617,82 +529,73 @@ actor_hidden_dims = [128, 64]  # 原来是 [256, 128, 64]
 
 1. 用 `--headless` 关闭渲染
 2. 减小 num_envs（如果显存允许可以保持）
-3. 用编译过的 Isaac Gym（不是 Preview 4）
-4. 升级到 Isaac Lab（更快）
+3. 用 `--extra cu128` 安装 PyTorch，确认 GPU 被识别
+4. 降低 `num_envs`，或改用更小的网络/任务做 smoke
 
 ---
 
-## 5.1.8 进阶：HIMLoco 与 BeyondMimic
+## 5.1.8 进阶：RSL-RL、HIMLoco 与 BeyondMimic
 
-**HIMLoco** 是 OpenDoge V1.0 用的训练栈，关键创新是**隐式模仿学习**：
+**RSL-RL** 是 OpenDoge mjlab 主线使用的 PPO 实现：MLP actor-critic、GAE、自适应学习率，配合 mjlab 的 manager/MDP 结构。
 
-**核心思想**：
+**HIMLoco** 是 `isaacgym` 历史分支使用的训练栈，关键创新是**隐式内部模型 + LSTM**：
 
-- 除了任务奖励，加一个**参考动作分布**作为正则
-- 策略不仅要"完成任务"，还要"像参考动作那样动"
-- 参考动作来自人类/动物运动数据
+- 除了任务奖励，加一个参考动作/内部模型正则；
+- 策略不仅要完成任务，还要对地形扰动更鲁棒；
+- 适合作为历史对照，不再是默认主线。
 
-**BeyondMimic** 是更近期的进展（2024）：
+**BeyondMimic** 是更近期的研究方向：
 
-- 用扩散模型做运动跟踪
-- 训练策略跟踪参考运动
-- 能在不同地形上泛化
+- 用扩散模型/运动跟踪训练策略；
+- 训练策略跟踪参考运动，并迁移到不同地形；
+- 可作为多技能/动作模仿的参考。
 
-**OpenDoge V1.0 是 HIMLoco 基础**——具体细节见 OpenDoge_train 源码。
+**当前 OpenDoge 主线**是 mjlab + RSL-RL；HIMLoco 在 `isaacgym` 分支保留用于复现。
 
 ---
 
 ## 5.1.9 训练 vs 部署的参数对齐
 
-**关键**：训练和部署的参数必须**完全一致**！
+**关键**：训练、Sim2Sim、实机必须共用同一套 48 维契约。
 
-```python
-# 训练时（OpenDoge_train/legged_gym/envs/opendoge/opendoge_config.py）
-control = {
-    'control_freq': 50,           # 50 Hz
-    'decimation': 4,              # sim 200 Hz / control 50 Hz
-    'action_scale': 0.30,
-    'kp': 12.0,
-    'kd': 0.5,
-    'init_base_height': 0.15,    # 0.15 m
-    'default_joint_angles': [0.1, 0.8, -1.5, ...],
-}
-
-# 部署时（OpenDoge_deploy/deploy/deploy_mujoco/configs/opendoge.yaml）
-robot:
-    kps: 12.0
-    kds: 0.5
-    action_scale: 0.30
-    control_decimation: 2          # 注意这里是 2，不是 4！
-    simulation_dt: 0.005           # 200 Hz
-    init_base_height: 0.15
-    default_joint_angles: [0.1, 0.8, -1.5, ...]
-```
+| 参数 | 训练 / 仿真 | 实机 |
+|------|-------------|------|
+| 观测 | 48 维 | 48 维 |
+| 动作 | 12 维 | 12 维 |
+| 默认姿态 | `(0, 0.8, -1.6)` × 4 | 同左（固件约定） |
+| 关节符号 | mjlab 训练约定 | `kJointSign` 映射 |
+| `Kp` | 12 | 12 |
+| `Kd` | 0.5 | 0.8（抑制振动） |
+| `action_scale` | 0.25 | 0.25 |
+| 策略频率 | 100 Hz | 100 Hz |
+| 目标 / CAN | 200 Hz | 200 Hz |
+| 线速度 | 仿真真值 | `zero / command / imu` |
 
 **检查清单**：
 
-- [ ] Kp 完全一致
-- [ ] Kd 完全一致
-- [ ] action_scale 完全一致
-- [ ] init_base_height 完全一致
-- [ ] default_joint_angles 完全一致
-- [ ] observation 缩放完全一致
+- [ ] 48 维观测顺序一致
+- [ ] 默认姿态、关节符号一致
+- [ ] Kp / Kd / action_scale 一致
+- [ ] 推理频率、目标频率、CAN 频率已核对
+- [ ] `lin_vel_source` 与训练噪声假设匹配
+- [ ] 旧 49 维模型不混用
 
-**任何一项不一致，Sim2Sim 都会出问题**。
+**任何一项不一致，Sim2Sim 或实机都会出问题**。
 
 ---
 
 ## 5.1.10 训练资源汇总
 
-**OpenDoge V1.0 学员推荐阅读**：
+**OpenDoge 学员推荐阅读**：
 
 | 资源 | 内容 | 链接 |
 |------|------|------|
-| Robotics_Tutorial/01_数学/ | 强化学习数学基础 | 本地仓库 |
-| Robotics_Tutorial/05_运动控制/10_足式/190_腿足RL训练栈 | 完整 RL 训练栈 | 本地仓库 |
+| mjlab 文档 | MuJoCo-Warp 训练框架 | mjlab 仓库 |
+| RSL-RL | PPO 实现 | GitHub |
+| `src/tasks/robots/opendoge/` | OpenDoge 任务与奖励 | OpenDoge_train |
+| `docs/opendoge_multiskill.md` | 多技能设计、BC 与验收 | OpenDoge_train |
 | Spinning Up | OpenAI PPO 教程 | spinningup.openai.com |
-| 焦佬《深入浅出强化学习》| 中文 RL 实战 | 飞书 |
-| 知乎《强化学习足式机器人》| 文献阅读系列 | 知乎 |
+| Robotics_Tutorial/05_运动控制/10_足式 | 中文腿足控制基础 | 本地仓库 |
 
 ---
 
@@ -707,8 +610,8 @@ robot:
 5. **训练流程**——从训练到部署的 8 步
 6. **训练监控**——TensorBoard 关键指标
 7. **5 个常见问题**——不收敛、爆炸、Sim2Real 失败、显存、慢
-8. **进阶**——HIMLoco、BeyondMimic
-9. **训练 vs 部署参数对齐**——关键 checklist
+8. **进阶**——RSL-RL、HIMLoco（历史分支）、BeyondMimic
+9. **训练 vs 部署参数对齐**——48 维契约 checklist
 10. **训练资源汇总**
 
 下一章 [5.2 模仿学习](/docs/05-ai/imitation-learning) 我们会讲模仿学习——从人类/动物示范数据中学习，绕过奖励函数设计这个老大难。

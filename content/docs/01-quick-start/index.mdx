@@ -1,17 +1,29 @@
 ---
 title: 快速入门
-description: 快速了解大狗项目并搭建开发环境
+description: 快速了解 OpenDoge 并搭建开发环境
 ---
 
 # 快速入门 🚀
 
-欢迎来到大狗快速入门指南！本章将带你快速了解项目全貌，并在 30 分钟内完成开发环境的搭建与首次运行。
+这一章解决三个问题：**这个项目值不值得学、你该走哪条路线、怎么在电脑上把它跑起来**。
 
-## 本章内容
+读完本章，你应该能在 MuJoCo 里看到 OpenDoge 站立并接受键盘控制。整个过程不需要购买任何硬件。
+
+<Callout title="本章的学习目标" type="info">
+  1. 用自己的话说清 OpenDoge 的六个子仓库分别负责什么；<br />
+  2. 选出一条适合自己的学习路线，并知道下一步该读哪篇；<br />
+  3. 装好最小仿真环境，跑通 `sim2sim/deploy_mujoco.py` 的 Sim2Sim 示例。
+</Callout>
+
+## 本章地图
+
+本章 9 篇按「建立认知 → 定下项目 → 装好环境 → 跑通仿真」组织，建议按下面的顺序阅读。
+
+### 第一步：建立全局认知
 
 <Cards>
   <Card title="🌍 行业全景" href="/docs/01-quick-start/industry-panorama">
-    了解四足机器人行业的发展现状、产业应用与开源生态。
+    四足机器人十年变化、三个产业场景、主流开源方案，以及 OpenDoge 的教育级定位。
   </Card>
   <Card title="🗺️ 知识地图" href="/docs/01-quick-start/knowledge-map">
     五层技术栈每一层要学什么、学到什么程度、用什么工具的详细清单。
@@ -19,41 +31,64 @@ description: 快速了解大狗项目并搭建开发环境
   <Card title="🧭 学习路线" href="/docs/01-quick-start/learning-path">
     三条具体可走的路径——学生参赛、工业入门、研究入门，精确到周。
   </Card>
+</Cards>
+
+### 第二步：定下项目与工具
+
+<Cards>
   <Card title="🎯 项目选型" href="/docs/01-quick-start/project-selection">
-    为什么是 OpenDoge 而不是别的，六个子仓库怎么排序 clone。
+    为什么是 OpenDoge 而不是别的，六个子仓库按什么顺序 clone。
   </Card>
   <Card title="🛠️ 工具栈准备" href="/docs/01-quick-start/toolchain-prep">
-    从操作系统到第一次跑通仿真，每一步都给具体命令。
+    从 uv + mjlab 训练环境到非 ROS C++ 部署环境，每一步都给具体命令。
   </Card>
   <Card title="📋 项目概览" href="/docs/01-quick-start/project-overview">
-    了解大狗项目的背景、目标与整体架构。
-  </Card>
-  <Card title="🔧 环境搭建" href="/docs/01-quick-start/environment-setup">
-    安装必要的工具链、依赖库与仿真环境。
-  </Card>
-  <Card title="▶️ 首次运行" href="/docs/01-quick-start/first-run">
-    编译代码、启动仿真，让机械狗迈出第一步。
+    OpenDoge V1.1 的六仓库架构、五层技术栈与 48 维部署契约。
   </Card>
 </Cards>
 
-## 你需要准备什么？
+### 第三步：装环境，跑起来
 
-在开始之前，请确保你具备以下条件：
+<Cards>
+  <Card title="🔧 环境搭建" href="/docs/01-quick-start/environment-setup">
+    纯仿真路线的最小环境：Python + MuJoCo + ONNX Runtime，10 分钟级别。
+  </Card>
+  <Card title="▶️ 首次运行" href="/docs/01-quick-start/first-run">
+    加载预训练 ONNX 策略，在 MuJoCo 中看到 OpenDoge 站立并控制它移动。
+  </Card>
+</Cards>
 
-- 一台运行 **Windows 10/11**、**macOS** 或 **Linux** 的电脑
-- 基础的 **Python** 或 **C++** 编程知识
-- 对机器人学有初步兴趣（零基础也欢迎！）
+## 推荐阅读顺序
 
-## 预计时间
+| 顺序 | 篇目 | 重点 | 读完的产出 |
+|------|------|------|-----------|
+| 1 | [行业全景](/docs/01-quick-start/industry-panorama) | 赛道与项目定位 | 知道这个方向的机会与门槛 |
+| 2 | [知识地图](/docs/01-quick-start/knowledge-map) | 五层技术栈 | 知道自己缺哪一块 |
+| 3 | [学习路线](/docs/01-quick-start/learning-path) | 三条路径 | 选定一条并按周执行 |
+| 4 | [项目选型](/docs/01-quick-start/project-selection) | 六仓库与对比 | 知道每个仓库读什么 |
+| 5 | [工具栈准备](/docs/01-quick-start/toolchain-prep) | 训练与部署环境 | uv + mjlab / ONNX Runtime / CAN 就绪 |
+| 6 | [项目概览](/docs/01-quick-start/project-overview) | 架构总览 | 能画出五层架构图 |
+| 7 | [环境搭建](/docs/01-quick-start/environment-setup) | 最小仿真环境 | 依赖安装完成 |
+| 8 | [首次运行](/docs/01-quick-start/first-run) | Sim2Sim | MuJoCo 里狗子能走 |
 
-| 步骤 | 内容 | 预计时间 |
-|------|------|----------|
-| 1 | 阅读项目概览 | 5 分钟 |
-| 2 | 搭建开发环境 | 15 分钟 |
-| 3 | 首次编译与运行 | 10 分钟 |
+<Callout title="时间紧？走最短路径" type="idea">
+  只读第 4、7、8 篇也能跑通仿真。等确定要继续深入，再回头补行业全景和知识地图。
+</Callout>
+
+## 你需要准备什么
+
+- 一台 16GB 内存以上的电脑（Windows / macOS / Ubuntu 都可以跑 MuJoCo 仿真）。
+- 能访问 GitHub 的网络环境；训练相关章节需要 NVIDIA 显卡与 Ubuntu 22.04。
+- 基础的命令行操作能力。遇到不熟悉的命令，先复制下来查一下，不要盲敲。
+
+## 卡住了怎么办
+
+- 先看每篇末尾的「常见问题」表格，90% 的报错都在里面。
+- 环境相关的常见问题集中在 [工具栈准备 § 5.7](/docs/01-quick-start/toolchain-prep#57-常见问题)。
+- 仍然解决不了，带上系统版本、完整命令和报错，到 [GitHub Issues](https://github.com/OpenDogeRobotics/GOUJIAO/issues) 提问。
 
 ---
 
-> 🎯 **目标**: 完成本章后，你将能够在仿真环境中看到大狗站立并执行基础动作。
+> 🎯 **本章完成标志**：你能独立启动 `sim2sim/deploy_mujoco.py`，在 MuJoCo 窗口里用键盘控制 OpenDoge 移动。
 
-让我们开始吧！
+下一步进入 [硬件篇](/docs/02-hardware)，看看这只狗在物理世界里由哪些部件组成。
