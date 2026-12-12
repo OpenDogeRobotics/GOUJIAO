@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "build": "next build",
+    "build:pages": "node scripts/build-pages.mjs",
     "dev": "next dev --disable-source-maps",
     "start": "next start",
     "types:check": "fumadocs-mdx && next typegen && tsc --noEmit",

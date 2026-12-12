@@ -1,0 +1,16 @@
+0.5000000000000003 [-7.77924038e-04 -4.75889471e-06  3.83976296e-02] state=Ready              active_cmd=0 pos_ctrl=0 rl_infer=0 ramp_pct=100 rl_fb=0 z=0.0384 q0=+0.279 q1=+1.061 q2=-2.681
+[KEY] 位置控制 → EnteringPosition (key=65)
+
+[0.500s] Ready → EnteringPosition (斜坡 2.0s)
+
+[2.502s] EnteringPosition → ActivePC (斜坡完成)
+2.999999999999891 [0.01663201 0.01021661 0.15359914] state=ActivePC           active_cmd=1 pos_ctrl=1 rl_infer=0 ramp_pct=100 rl_fb=0 z=0.1536 q0=+0.089 q1=+0.789 q2=-1.560
+[KEY] RL 推理 → ActiveRL (key=88)
+
+[3.000s] ActivePC → ActiveRL
+3.999999999999781 [0.01653537 0.01023837 0.15359659] state=ActiveRL           active_cmd=1 pos_ctrl=0 rl_infer=1 ramp_pct=100 rl_fb=0 z=0.1536 q0=+0.088 q1=+0.789 q2=-1.561
+[KEY] ↑ vx=+0.6
+6.999999999999451 [1.61488421 0.04618932 0.16744481] state=ActiveRL           active_cmd=1 pos_ctrl=0 rl_infer=1 ramp_pct=100 rl_fb=0 z=0.1674 q0=+0.022 q1=+0.966 q2=-1.497
+[KEY] 0 停止移动
+8.999999999999675 [1.6422235  0.04850309 0.15571376] state=ActiveRL           active_cmd=1 pos_ctrl=0 rl_infer=1 ramp_pct=100 rl_fb=0 z=0.1557 q0=-0.005 q1=+0.814 q2=-1.612
+ONNX calls: 850

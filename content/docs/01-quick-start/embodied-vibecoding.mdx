@@ -1,0 +1,214 @@
+---
+title: 具身 Vibe Coding：从零装好编程智能体
+description: 在新电脑上安装 WorkBuddy，或用 Node、nvm 和 npm 配置 Codex、CodeBuddy；再把代码智能体接到具身机器人开发与云 GPU 工作流。
+---
+
+# 具身 Vibe Coding：让 AI 帮你改机器人代码
+
+具身 Vibe Coding，是用自然语言请编程智能体理解、修改和验证机器人项目。你描述想要的结果，智能体阅读代码、提出方案、编辑文件并运行测试。你检查差异和仿真结果，再决定是否合并。
+
+机器人的代码会影响电机、传感器和硬件通信。第一次使用时，先让智能体读代码、解释参数、提出计划，再逐项修改。训练和部署代码都先在仿真里验证。
+
+## 先选适合自己的工具
+
+| 场景 | 建议 |
+| --- | --- |
+| 中国大陆新手，希望少碰终端 | [WorkBuddy 桌面版](https://www.workbuddy.cn/) |
+| 已熟悉终端，希望直接在项目目录里编码 | Codex CLI 或 CodeBuddy Code，选一个开始 |
+| 租用 Ubuntu 云 GPU，只通过 SSH 命令行工作 | Codex CLI 或 CodeBuddy Code，选一个；也可试 Pi 或 OpenCode |
+
+WorkBuddy 桌面版是独立应用，安装它不要求先装 Node.js。**CodeBuddy Code CLI** 是另一种命令行编程工具，需要 Node.js。下文的 npm 安装命令对应 CLI。
+
+代码智能体主要负责读写代码并调用工具，通常不需要 GPU。GPU 用来运行 MuJoCo-Warp 或训练策略。你可以在本地写代码，再把改动提交到云端 GPU 服务器运行训练。
+
+## 路线 A：新手安装 WorkBuddy 桌面版
+
+中国大陆的新手可以从这个路线开始。它不需要先安装 Node.js、nvm 或 npm。
+
+1. 打开 [WorkBuddy 官网](https://www.workbuddy.cn/)，下载适用于 Windows 的客户端并安装。
+2. 启动客户端，按提示登录。
+3. 克隆 OpenDoge 训练仓库，或在已经克隆好的项目目录中打开终端。
+
+```powershell
+git clone -b mjlab https://github.com/OpenDogeRobotics/OpenDoge_train.git
+cd OpenDoge_train
+```
+
+4. 在 WorkBuddy 中选择这个项目目录作为工作区。初次先让它阅读项目说明、训练任务和验证方式。
+5. 先要求解释和计划。读过计划后，再请它改少量代码，并在 MuJoCo 里验证。
+
+例如可以这样提需求：
+
+```text
+请阅读 README 和 OpenDoge 平地速度跟踪任务配置。
+先解释线速度指令范围、每轮采样步数和当前奖励项。
+不要修改文件。给我一个在仿真中提高低速前进稳定性的实验计划，
+列出涉及文件、每次只改一项的参数范围和验证指标。
+```
+
+[WorkBuddy 的 Windows 安装指南](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Installation-Win-Guide) 列出下载、安装和登录步骤。
+
+## 路线 B：用 nvm 安装 Node.js，再装命令行智能体
+
+下面以 Windows 10/11 为例，演示从 Node 版本管理到 npm 安装。npm 随 Node.js 一起安装，无需另下一个 npm 安装器。
+
+### 1. 安装 nvm-windows
+
+如果电脑之前装过 Node.js，先在「设置 → 应用」里卸载旧 Node.js，避免 PATH 同时指向两个版本。然后从 [nvm-windows 官方发布页](https://github.com/coreybutler/nvm-windows/releases) 下载并运行安装器。安装完成后重新打开 PowerShell。
+
+```powershell
+nvm version
+nvm install lts
+nvm use lts
+node --version
+npm --version
+```
+
+最后两条命令应显示 Node.js 和 npm 版本。Node 项目可能要求不同主版本，可以用 `nvm install 22`、`nvm use 22` 切换。nvm-windows 版本切换会改变当前 Node 和全局 npm 包所在目录，切换后需要在新版本下重新安装全局 CLI。Windows 创建版本链接时可能要求管理员权限。
+
+[nvm-windows 官方说明](https://github.com/coreybutler/nvm-windows/wiki)介绍了安装和版本切换。CodeBuddy Code CLI 当前要求 Node.js 18.20 或更高版本，使用当前 LTS 通常更简单。[CodeBuddy Windows 故障说明](https://www.codebuddy.ai/docs/cli/troubleshooting)建议安装 Git for Windows，并使用 Git Bash；缺少 Git Bash 时，CLI 会回退到 PowerShell，部分 Bash 专属功能不可用。
+
+### 2. 安装 Git for Windows
+
+在 [Git for Windows 官网](https://git-scm.com/download/win)下载安装。安装选项保持默认即可，它提供 Git Bash，也为克隆 GitHub 项目提供 `git` 命令。之后重新打开终端，确认 Git 可用。
+
+```powershell
+git --version
+npm --version
+```
+
+### 3. 选一个 CLI 安装
+
+Codex 和 CodeBuddy CLI 都使用 npm 全局安装。初学时选一个登录并跑通项目即可。
+
+**安装 Codex CLI**
+
+```powershell
+npm install -g @openai/codex
+codex --version
+codex
+```
+
+首次运行后按提示使用 ChatGPT 登录或其他可用的登录方式。[Codex 官方安装指南](https://learn.chatgpt.com/docs/codex/cli.md)也提供 Windows 安装器。ChatGPT 登录在远程无浏览器环境下可能需要设备码登录或 SSH 端口转发。
+
+**安装 CodeBuddy Code CLI**
+
+```powershell
+npm install -g @tencent-ai/codebuddy-code
+codebuddy --version
+codebuddy
+```
+
+首次运行时，按方向键选择登录站点。中国大陆用户按提示选择中国站，完成网页认证后回到终端。第一次从中国站登录时，不要误选国际站或企业专属域名。[CodeBuddy CLI 快速开始](https://www.codebuddy.ai/docs/cli/quickstart)介绍了认证选项和首个项目任务。
+
+### 4. 在项目目录中开始对话
+
+先进入项目根目录，再启动所选的 CLI。项目根目录通常有 `README.md`、`pyproject.toml` 或 `package.json`。
+
+```powershell
+cd .\OpenDoge_train
+git status
+codebuddy
+```
+
+如果装的是 Codex，把最后一行换成 `codex`。第一次不要直接要求它「把机器人调到能跑」，可以从只读任务开始：
+
+```text
+先阅读 README、OpenDoge 平地任务配置和已有测试。
+用中文画出从速度指令到关节动作的调用链。
+先不要改文件，列出你读过的路径、关键函数和验证方法。
+```
+
+满意后再请它修改一个明确的小问题。每次操作前后都查看 `git status` 和 `git diff`，只保留理解并确认的改动。
+
+## 路线 C：云 GPU 服务器上的纯命令行开发
+
+云 GPU 服务器一般运行 Ubuntu，通过 SSH 连接。编程智能体本身仍通过云端模型服务工作，GPU 主要负责训练或仿真。因此按需要选择 **Codex 或 CodeBuddy CLI 之一**，避免一开始同时维护多个登录态和配置。Pi 和 OpenCode 可以作为偏好开源、多模型配置用户的备选。
+
+### 1. 用 nvm 安装 Node.js 和 npm
+
+先通过 SSH 登录服务器，然后在 Bash 中执行。nvm 官方安装脚本会把 nvm 放入用户目录，重新载入 Bash 配置后，再安装当前 LTS 版 Node.js。
+
+```bash
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh | bash
+source ~/.bashrc
+nvm install --lts
+nvm alias default 'lts/*'
+node --version
+npm --version
+```
+
+如果服务器使用 Zsh，把第二行改为 `source ~/.zshrc`。官方安装说明可查阅 [nvm-sh/nvm README](https://github.com/nvm-sh/nvm#installing-and-updating)。
+
+### 2. 安装并登录一个智能体
+
+**Codex**
+
+```bash
+npm install -g @openai/codex
+codex --version
+codex login --device-auth
+```
+
+设备码登录目前需要账号或工作区启用该功能。也可以在本地电脑建立 SSH 端口转发后，在服务器上运行 `codex login`，按提示在本地浏览器完成授权。Codex 官方说明了[远程无头登录方式](https://learn.chatgpt.com/docs/auth)。
+
+**CodeBuddy Code**
+
+```bash
+npm install -g @tencent-ai/codebuddy-code
+codebuddy --version
+codebuddy
+```
+
+登录时选择适用的站点。若服务器无法打开浏览器，中国站个人开发者可以按官方说明使用 API Key。示例如下，输入时终端不会回显密钥，退出当前会话后及时清除环境变量。
+
+```bash
+read -rsp "CodeBuddy API Key: " CODEBUDDY_API_KEY; echo
+export CODEBUDDY_API_KEY CODEBUDDY_INTERNET_ENVIRONMENT=internal
+codebuddy
+unset CODEBUDDY_API_KEY
+```
+
+中国站 API Key 需要把 `CODEBUDDY_INTERNET_ENVIRONMENT` 设为 `internal`，具体按 [CodeBuddy 身份认证说明](https://www.codebuddy.ai/docs/cli/iam)核对。
+
+### 3. 可选工具
+
+需要切换模型和供应商时，可以试试 [Pi](https://github.com/badlogic/pi-mono/tree/main/packages/coding-agent) 或 [OpenCode](https://opencode.ai/docs/)。它们都能通过 npm 安装。
+
+```bash
+npm install -g @mariozechner/pi-coding-agent
+npm install -g @opencode/cli
+```
+
+安装后分别运行 `pi` 或 `opencode`，按各自界面的登录或 `/connect` 提示配置模型。云服务器没有桌面浏览器时，要提前确认模型服务的登录方式、网络可达性和计费规则。OpenAI、腾讯云和其他服务的账号资格与可访问情况以服务商当前要求为准。
+
+### 4. 克隆项目，先检查再训练
+
+```bash
+git clone -b mjlab https://github.com/OpenDogeRobotics/OpenDoge_train.git
+cd OpenDoge_train
+git status
+nvidia-smi
+uv sync --frozen --extra cu128
+uv run --no-sync src-list-envs
+```
+
+Node/npm 是装编程 CLI 的环境，uv/Python 是 OpenDoge 的 mjlab 训练环境，它们各自独立。训练环境安装后，先用单环境配置检查或小规模训练，再逐步增大并行环境数。详细步骤见[训练第一个行走策略](/docs/01-quick-start/first-training)。
+
+本地写、云端训也很常见。代码先在本地提交到 Git，再通过私有远程仓库传到云端；服务器拉取指定提交后执行训练。不要把 `~/.codex`、`~/.codebuddy`、包含 API Key 的环境文件、模型服务密钥或云平台凭证提交到仓库。共享服务器上尤其要为自己的账号和会话单独管理凭证。
+
+## 具身 Vibe Coding 的第一轮任务
+
+从一个范围清楚、能在仿真中判断结果的任务开始。例如：
+
+```text
+请先读 README 和 LainLab-OpenDoge-Flat 的速度跟踪配置。
+目标：让 0.2 m/s 慢速前进更稳。
+先给实验计划，指出要改的文件、参数和评估指标。
+每轮只改一个变量，保留原始配置，说明如何恢复。
+不要连接真机，不要启动实机部署或发送电机命令。
+```
+
+对照实验前先让智能体说明基线，再修改一个变量。运行仿真后比较速度误差、机身高度、摔倒次数和训练日志。若没有进步，恢复改动或继续调整下一项。智能体生成的代码需要你审阅，仿真通过也不能直接证明实机安全。
+
+有关从仿真迁移到真机的误差来源，请继续看 [Sim2Real：从仿真到真机](/docs/01-quick-start/sim2real)。

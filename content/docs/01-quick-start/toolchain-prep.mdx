@@ -16,6 +16,8 @@ description: mjlab 训练环境、非 ROS 部署环境与硬件清单
 
 ---
 
+Windows 用户可跟着[用 mjlab 训练第一个行走策略](/docs/01-quick-start/first-training)，安装独立环境并检查训练产物。
+
 ## 5.1 硬件清单
 
 OpenDoge 官方目前**尚未发布完整 BOM 与装配文档**。下面是 V1.1 README 明确列出的核心器件，采购前请再对照 [OpenDoge_hardware](https://github.com/OpenDogeRobotics/OpenDoge_hardware) 的最新资料。
@@ -100,13 +102,13 @@ uv sync --extra cu128
 
 ```bash
 # 列出已注册任务，确认 OpenDoge 任务存在
-uv run list-envs
+uv run --no-sync src-list-envs
 
 # CPU 单环境配置 smoke（不训练）
-uv run play LainLab-OpenDoge-Flat --agent random --num-envs 1
+uv run --no-sync src-play LainLab-OpenDoge-Flat --agent random --num-envs 1
 
 # 回放内置 flat baseline（Viser，浏览器打开提示的地址）
-uv run baseline-play opendoge flat --device cuda:0 --num-envs 1
+uv run --no-sync baseline-play opendoge flat --device cuda:0 --num-envs 1
 ```
 
 Viser 默认在浏览器里打开回放界面；如果端口被占用，按终端提示改端口。
@@ -115,15 +117,15 @@ Viser 默认在浏览器里打开回放界面；如果端口被占用，按终�
 
 ```bash
 # 平地速度跟踪
-uv run train LainLab-OpenDoge-Flat --env.scene.num-envs 4096
+uv run --no-sync src-train LainLab-OpenDoge-Flat --env.scene.num-envs 4096
 
 # 其他任务
-uv run train LainLab-OpenDoge-Handstand --env.scene.num-envs 4096
-uv run train LainLab-OpenDoge-Jump      --env.scene.num-envs 4096
-uv run train LainLab-OpenDoge-Skills-Flat --env.scene.num-envs 4096
+uv run --no-sync src-train LainLab-OpenDoge-Handstand --env.scene.num-envs 4096
+uv run --no-sync src-train LainLab-OpenDoge-Jump      --env.scene.num-envs 4096
+uv run --no-sync src-train LainLab-OpenDoge-Skills-Flat --env.scene.num-envs 4096
 
 # 导出 ONNX
-uv run opendoge-export LainLab-OpenDoge-Flat \
+uv run --no-sync opendoge-export LainLab-OpenDoge-Flat \
   --checkpoint <ckpt> --output policy.onnx
 ```
 
@@ -227,10 +229,10 @@ CHIWU 使用经典 CAN 1 Mbps；如果 `verify` 提示 `vcan` 或 bitrate 不对
 
 | 测试 | 命令 | 通过标准 |
 |------|------|----------|
-| mjlab 任务注册 | `uv run list-envs` | 能看到 `LainLab-OpenDoge-*` |
-| CPU 配置 smoke | `uv run play LainLab-OpenDoge-Flat --agent random --num-envs 1` | 能构建环境并单步执行 |
-| baseline 回放 | `uv run baseline-play opendoge flat --num-envs 1` | Viser 里看到 OpenDoge |
-| ONNX 导出 | `uv run opendoge-export ...` | 生成 `.onnx`，输入 48 维 |
+| mjlab 任务注册 | `uv run --no-sync src-list-envs` | 能看到 `LainLab-OpenDoge-*` |
+| CPU 配置 smoke | `uv run --no-sync src-play LainLab-OpenDoge-Flat --agent random --num-envs 1` | 能构建环境并单步执行 |
+| baseline 回放 | `uv run --no-sync baseline-play opendoge flat --num-envs 1` | Viser 里看到 OpenDoge |
+| ONNX 导出 | `uv run --no-sync opendoge-export ...` | 生成 `.onnx`，输入 48 维 |
 | C++ 构建 | `colcon build --packages-select opendoge_deploy` | 生成 `install/opendoge_deploy/bin/opendoge_deploy` |
 | Sim2Sim | `python3 sim2sim/deploy_mujoco.py --mode rl --policy policy/opendoge_flat.onnx` | 窗口里能站立/行走 |
 | 实机 dry-run | `./scripts/start_robot.sh dry` | 状态机可运行，退出码 0 |
@@ -243,7 +245,7 @@ CHIWU 使用经典 CAN 1 Mbps；如果 `verify` 提示 `vcan` 或 bitrate 不对
 | 问题 | 解决方案 |
 |------|----------|
 | `uv sync --extra cu128` 下载慢/失败 | 检查网络与 PyTorch 源；只做配置检查时改用 `--extra cpu` |
-| `uv run list-envs` 找不到 OpenDoge 任务 | 确认在 `OpenDoge_train` 根目录，且当前分支是 `mjlab` |
+| `uv run --no-sync src-list-envs` 找不到 OpenDoge 任务 | 确认在 `OpenDoge_train` 根目录，且当前分支是 `mjlab` |
 | Viser 打不开 | 看终端提示的端口；远程服务器需要端口转发或 `--host 0.0.0.0` |
 | ONNX Runtime not found | 执行 `./scripts/setup_onnx.sh`，并 `export ONNXRUNTIME_ROOT=$(realpath build/deps/onnxruntime)` |
 | 加载 ONNX 报维度不匹配 | 当前运行时只支持 48 维策略；不要用 49 维 `opendoge_r5.onnx` |
@@ -256,7 +258,7 @@ CHIWU 使用经典 CAN 1 Mbps；如果 `verify` 提示 `vcan` 或 bitrate 不对
 
 ## 本章小结
 
-1. **训练环境**：Ubuntu 22.04 + NVIDIA + uv + mjlab 1.6；`uv run train` / `baseline-play` / `opendoge-export` 是主命令。
+1. **训练环境**：Ubuntu 22.04 + NVIDIA + uv + mjlab 1.6；`uv run --no-sync src-train` / `baseline-play` / `opendoge-export` 是主命令。
 2. **部署环境**：C++17 + ONNX Runtime + SocketCAN；先 Sim2Sim，再 dry-run，最后实机。
 3. **硬件**：V1.1 核心是 EL05、DM-IMU-L1、CHIWU 4×CAN、Orange Pi 5；完整 BOM 尚未发布。
 4. **不要再用**：`himloco.yml`、Isaac Gym 主训练流程、ROS2 部署链、49 维旧策略。

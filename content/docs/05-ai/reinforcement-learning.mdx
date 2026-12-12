@@ -414,20 +414,20 @@ class OpendogeDomainRand:
 # 1. 准备环境
 cd ~/workspace/OpenDoge_train
 uv sync --extra cu128        # CPU 检查用 --extra cpu
-uv run list-envs
+uv run --no-sync src-list-envs
 
 # 2. 回放 baseline，确认环境和 Viser 正常
-uv run baseline-play opendoge flat --device cuda:0 --num-envs 1
+uv run --no-sync baseline-play opendoge flat --device cuda:0 --num-envs 1
 
 # 3. 启动训练
-uv run train LainLab-OpenDoge-Flat --env.scene.num-envs 4096
+uv run --no-sync src-train LainLab-OpenDoge-Flat --env.scene.num-envs 4096
 
 # 4. 回放训练产物
-uv run play LainLab-OpenDoge-Flat \
+uv run --no-sync src-play LainLab-OpenDoge-Flat \
   --checkpoint-file logs/.../model_1000.pt
 
 # 5. 导出 48 维 ONNX
-uv run opendoge-export LainLab-OpenDoge-Flat \
+uv run --no-sync opendoge-export LainLab-OpenDoge-Flat \
   --checkpoint <ckpt> --output policy.onnx
 
 # 6. Sim2Sim 验证

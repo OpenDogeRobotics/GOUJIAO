@@ -9,7 +9,7 @@ import { buttonVariants } from 'fumadocs-ui/components/ui/button';
 export default function Layout({ children }: LayoutProps<'/docs'>) {
   return (
     <DocsLayout tree={source.getPageTree()} {...baseOptions()}>
-      <AISearch>
+      {process.env.NEXT_PUBLIC_STATIC_SITE === 'true' ? null : <AISearch>
         <AISearchPanel />
         <AISearchTrigger
           position="float"
@@ -24,7 +24,7 @@ export default function Layout({ children }: LayoutProps<'/docs'>) {
           <MessageCircleIcon className="size-4.5" />
           AI 问答
         </AISearchTrigger>
-      </AISearch>
+      </AISearch>}
 
       {children}
     </DocsLayout>

@@ -1,0 +1,73 @@
+---
+title: Windows 本机仿真实测
+description: 用 MuJoCo 和 ONNX 在本机复现 OpenDoge 起立、前进与停车，对照五帧截图和位置日志。
+---
+
+在 Windows x64 上，OpenDoge 用 CPU 运行预训练策略，**3 秒向前走了约 1.60 米**。本次用的是部署仓库自带的平地场景和控制器，全程没有连接实体机器人。这里验证的是部署前的 Sim2Sim，训练、硬件通信和真机行走仍需单独验证。
+
+## 准备模型和策略
+
+本机复用了已有的 Python 3.12.12 环境。下面给出按实测版本新建环境的 PowerShell 命令。先安装 Git 和 Python 3.12，在空目录执行。如果已有对应版本的部署仓库，可跳过前两行。
+
+```powershell
+git clone https://github.com/OpenDogeRobotics/OpenDoge_deploy.git
+git -C OpenDoge_deploy checkout 8d83e136892f635cc3e96362797862047a98c362
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install mujoco==3.12.0 onnxruntime==1.31.1 numpy==2.5.4 pillow==12.3.0
+```
+
+## 自动跑完 9 秒
+
+将 [复现脚本 replay.py](/opendoge/replay.py) 另存到与 `OpenDoge_deploy` 文件夹同级的位置。在刚才的 PowerShell 中运行：
+
+```powershell
+.\.venv\Scripts\python.exe .\replay.py .\OpenDoge_deploy
+```
+
+脚本加载 `docs/URDF/xml/scene.xml` 和 `policy/opendoge_flat.onnx`，按仿真时间向部署程序的键盘处理器发送按键。它用 MuJoCo 离屏渲染，运行时不会弹窗。五张 PNG 会写到脚本旁，再次运行会覆盖同名图片。
+
+## 对照截图和日志
+
+以下截图来自同一次运行。镜头跟随机身，判断走了多远要看 [原始日志](/opendoge/run.txt) 中方括号里的世界坐标，依次为 X、Y、Z，单位是米。每次先截图，再发下一条指令。
+
+| 仿真秒数 | 状态 | X | Z | 随后按键 |
+| --- | --- | ---: | ---: | --- |
+| 0.5 | Ready | −0.0008 | 0.0384 | A 起立 |
+| 3 | ActivePC | 0.0166 | 0.1536 | X 切换策略控制 |
+| 4 | ActiveRL | 0.0165 | 0.1536 | ↑ 前进 |
+| 7 | ActiveRL | 1.6149 | 0.1674 | 0 停车 |
+| 9 | ActiveRL | 1.6422 | 0.1557 | 结束 |
+
+### 从趴伏到站立
+
+![0.5 秒，四腿折叠，机身贴近地面](/opendoge/idle.png)
+
+按 A 后，控制器用约 2 秒逐步抬起机身。等终端显示 `ActivePC` 再按 X。
+
+![3 秒，位置控制下四足站立](/opendoge/stand.png)
+
+### 向前走三秒
+
+切到 `ActiveRL` 后，速度指令仍为零。[第 4 秒的截图](/opendoge/ready.png) 与站立图很接近。此时按一次 ↑，目标速度为 0.6 米/秒。
+
+![7 秒，停车指令发出前的行走姿态](/opendoge/walk.png)
+
+用第 7 秒与第 4 秒的 X 坐标相减，再除以 3，得到平均前进速度约 **0.53 米/秒**。这个数包含起步过程。
+
+### 停车后看什么
+
+按数字 0 将移动指令归零。之后 2 秒内 X 又增加了约 2.7 厘米，机身仍保持站立。停车后仍显示 `ActiveRL`，策略继续维持姿态。
+
+![9 秒，清零速度指令两秒后的站姿](/opendoge/stop.png)
+
+本次末行显示 `ONNX calls: 850`，三个 ActiveRL 采样点的 `rl_fb` 均为 0。如果调用次数为零，先检查策略加载和状态切换。如果渲染报 OpenGL 错误，先检查显卡驱动和当前桌面会话，离屏截图也需要图形上下文。
+
+## 自己用键盘试一次
+
+上面的实测由脚本发键。想手动操作，可在同一目录启动交互窗口，按表中的顺序操作，按 Q 退出。
+
+```powershell
+.\.venv\Scripts\python.exe .\OpenDoge_deploy\sim2sim\deploy_mujoco.py --mode idle --policy .\OpenDoge_deploy\policy\opendoge_flat.onnx
+```
+
+完成预训练策略验证后，可以继续[用 mjlab 训练第一个行走策略](/docs/01-quick-start/first-training)。

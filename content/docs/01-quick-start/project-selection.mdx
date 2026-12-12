@@ -106,20 +106,20 @@ roslaunch Opendoge display.launch
 git clone -b mjlab https://github.com/OpenDogeRobotics/OpenDoge_train.git
 cd OpenDoge_train
 uv sync --extra cu128        # 只做 CPU 检查时用 --extra cpu
-uv run list-envs
+uv run --no-sync src-list-envs
 ```
 
 **先跑 baseline，再训练**：
 
 ```bash
 # 直接回放内置 flat baseline（Viser，浏览器打开看）
-uv run baseline-play opendoge flat --device cuda:0 --num-envs 1
+uv run --no-sync baseline-play opendoge flat --device cuda:0 --num-envs 1
 
 # 训练平地速度跟踪
-uv run train LainLab-OpenDoge-Flat --env.scene.num-envs 4096
+uv run --no-sync src-train LainLab-OpenDoge-Flat --env.scene.num-envs 4096
 
 # 导出 ONNX
-uv run opendoge-export LainLab-OpenDoge-Flat --checkpoint <ckpt> --output policy.onnx
+uv run --no-sync opendoge-export LainLab-OpenDoge-Flat --checkpoint <ckpt> --output policy.onnx
 ```
 
 **读什么**：

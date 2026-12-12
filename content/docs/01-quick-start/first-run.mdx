@@ -14,13 +14,44 @@ OpenDoge 有两条「零硬件」上手路径：
 
 **完成标志**：看到 OpenDoge 站立，并能响应速度指令。
 
+## 先看本机实测效果
+
+下面四帧来自同一次 MuJoCo 仿真。镜头跟随机身，留意腿部姿态和脚下的格线。点击图片可查看原图。
+
+<div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '1rem' }}>
+  <figure style={{ margin: 0 }}>
+    <a href="/opendoge/idle.png"><img src="/opendoge/idle.png" alt="OpenDoge 四腿折叠，机身贴地" style={{ margin: 0, borderRadius: 8, width: '100%' }} /></a>
+    <figcaption>0.5 秒 · 趴伏待机</figcaption>
+  </figure>
+  <figure style={{ margin: 0 }}>
+    <a href="/opendoge/stand.png"><img src="/opendoge/stand.png" alt="OpenDoge 四足撑起机身" style={{ margin: 0, borderRadius: 8, width: '100%' }} /></a>
+    <figcaption>3 秒 · 完成起立</figcaption>
+  </figure>
+  <figure style={{ margin: 0 }}>
+    <a href="/opendoge/walk.png"><img src="/opendoge/walk.png" alt="OpenDoge 前后腿交错迈步" style={{ margin: 0, borderRadius: 8, width: '100%' }} /></a>
+    <figcaption>7 秒 · 向前行走</figcaption>
+  </figure>
+  <figure style={{ margin: 0 }}>
+    <a href="/opendoge/stop.png"><img src="/opendoge/stop.png" alt="OpenDoge 停车后保持站立" style={{ margin: 0, borderRadius: 8, width: '100%' }} /></a>
+    <figcaption>9 秒 · 停车后站立</figcaption>
+  </figure>
+</div>
+
+从第 4 秒到第 7 秒，OpenDoge 向前走了 **1.60 米**。按下数字 0 后，两秒内又向前移动约 2.7 厘米。查看 [完整实测步骤和运行日志](/docs/01-quick-start/windows-sim)。
+
 ## 路径 A：浏览器仿真（零安装）
 
 打开 [在线仿真器](https://opendogerobotics.github.io/)，选择一个策略，用 `WASD` / `QE` 或虚拟摇杆控制。
 
+![OpenDoge 在线仿真器，顶部选中平地速度跟踪，左下摇杆控制移动，右下摇杆控制转向](/opendoge/simulator.png)
+
+截图来自 [OpenDoge 官方 README](https://github.com/OpenDogeRobotics/OpenDoge_origin/blob/e5e9988edefc53ce2c363ba85c6ace7b7760e314/README_cn.md#L110)。第一次试跑可选图中的「平地速度跟踪」，先推左侧摇杆前进，再用右侧摇杆转向。
+
 页面还带地形编辑器和外部推力拖拽，适合先感受机器人能做什么。它用于演示和快速对比，**不作为训练验收标准**；正式评估走 `OpenDoge_train` 的 MuJoCo/Viser 流程。
 
 ## 路径 B：MuJoCo Sim2Sim
+
+Windows 用户可直接跟着 [本机仿真实测](/docs/01-quick-start/windows-sim) 复现。省略 `--policy` 会使用 MockPolicy，即使看到 ActiveRL 也无法证明加载了预训练策略。
 
 ### 前置检查
 
@@ -46,7 +77,7 @@ ls policy
 
 ```bash
 # 1. 待机模式：机器人趴伏，窗口和键盘先确认正常
-python3 sim2sim/deploy_mujoco.py --mode idle
+python3 sim2sim/deploy_mujoco.py --mode idle --policy policy/opendoge_flat.onnx
 
 # 2. 键盘 A / Space → 起立；X → 切 RL；方向键控制移动
 ```

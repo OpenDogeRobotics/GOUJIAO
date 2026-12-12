@@ -1,0 +1,129 @@
+---
+title: 用 mjlab 训练第一个行走策略
+description: 在 Windows 上安装 mjlab，训练 OpenDoge 跟踪平地速度指令，保存、回放并导出自己的模型。
+---
+
+[上一次仿真](/docs/01-quick-start/windows-sim)里，按 ↑ 后，已经训练好的策略会算出下一步怎么迈腿。这次我们从随机初始化的网络出发，让 OpenDoge 学会按指定速度前进、侧移和转向。先用两轮训练检查能不能保存模型，再决定是否长时间训练。
+
+## mjlab 在训练中做什么
+
+想象同时让 64 只虚拟机器狗练习走路。每只狗有自己的目标速度，可能有的刚起步，有的已经摔倒。**mjlab 是组织这些练习的机器人学习框架**。它把仿真里的状态整理成策略能读的观测，执行策略给出的动作，计算奖励，并重置摔倒或超时的环境。
+
+| 组件 | 在这次练习中的工作 |
+| --- | --- |
+| OpenDoge 训练仓库 | 提供机器狗模型、关节配置、速度指令范围和奖励规则 |
+| MuJoCo-Warp | 在 GPU 上并行计算各只狗的运动和足底接触 |
+| mjlab | 将物理仿真和任务规则组合成可反复交互的环境 |
+| RSL-RL 和 PyTorch | 用 PPO 算法根据采集到的经验更新策略网络 |
+
+这里的平地任务叫 `LainLab-OpenDoge-Flat`。策略每次读入 48 个观测值，输出 12 个关节动作。按照仓库的配置，每个环境先走 24 步，再一起更新策略。64 个环境一轮就有 1536 条样本。**两轮只能检查训练流程**，要看学得怎么样还得回放。
+
+## 1. 准备独立的训练环境
+
+以下命令使用 Windows PowerShell。先确认有 Git、uv 和可用的 NVIDIA 驱动。已下载仓库的读者直接进入含 `uv.lock` 的目录，跳过克隆和切换版本。
+
+```powershell
+nvidia-smi
+git --version
+uv --version
+git clone -b mjlab https://github.com/OpenDogeRobotics/OpenDoge_train.git OpenDoge_train_mjlab
+cd OpenDoge_train_mjlab
+git checkout 8ce9f9242cd6f57ab6ba10be28a27e92073d5f15
+```
+
+如果找不到 uv，可用 `winget install --id astral-sh.uv -e`，装好后重新打开 PowerShell。本文使用的仓库版本在 `.python-version` 指定 Python 3.13，在项目依赖中指定 mjlab 1.6.0。让 uv 在训练目录创建自己的 `.venv`，保留原先跑 ONNX 的环境。
+
+```powershell
+uv sync --frozen --extra cu128
+uv run --no-sync python -c "from importlib.metadata import version; import torch; print(version('mjlab'), torch.__version__); print(torch.cuda.get_device_name(0))"
+uv run --no-sync src-list-envs | Select-String OpenDoge
+```
+
+`--frozen` 按仓库现有锁文件安装，`cu128` 选择 CUDA 12.8 版 PyTorch。后续的 `--no-sync` 复用这套环境。检查输出中是否有 mjlab 版本、显卡名称和完整的平地任务名，再继续。
+
+**如果看到 Invalid choice**，先看报错里是否只有 Mjlab 开头的任务。mjlab 和训练仓库都安装了 `train`、`play`、`list-envs`。本机直接运行 `train` 就遇到了这个问题。使用带 `src-` 前缀的入口，程序会先注册 OpenDoge 的任务。
+
+## 想用网页操作？
+
+打开 [网页训练图解](/docs/01-quick-start/web-training)，跟着五张实测截图完成选任务、训练、看日志和导出。
+
+OpenDoge 训练仓库提供了 **LainLab Workbench**，可以在浏览器里选任务、设置训练参数、看日志和管理模型。它把 mjlab 训练、TensorBoard 曲线和 Viser 三维回放放在一个页面里。只安装 mjlab 不会自动装上这个工作台。
+
+在训练仓库根目录执行以下命令，保留 CUDA 依赖并补齐工作台组件。
+
+```powershell
+uv sync --frozen --extra cu128 --extra workbench
+uv run --no-sync src-workbench
+```
+
+保持终端运行，打开 [本机工作台](http://127.0.0.1:7860)。如果之前已经启动，直接打开该链接即可。
+
+1. 想看已有模型，进入「导出与验证」，选择平地实验目录里的 `model_1.pt`，启动 Viser 回放。两轮短跑模型可能很快摔倒。
+2. 想新建训练，在策略和算法区依次选 `Velocity`、`PPO` 和 `LainLab-OpenDoge-Flat`。
+3. 在训练区设置并行环境数 64、迭代轮次 2、保存间隔 1，再启动训练。查看实时日志和 TensorBoard 曲线。
+
+网页和下一节的命令行任选一种即可。工作台只监听本机，关闭网页标签后服务仍在运行。要退出服务，先结束正在运行的任务，再回到启动终端按 Ctrl+C。
+
+## 2. 先跑两轮
+
+```powershell
+$task = "LainLab-OpenDoge-Flat"
+uv run --no-sync src-train $task --agent.logger tensorboard --env.scene.num-envs 64 --agent.max-iterations 2 --agent.save-interval 1
+```
+
+这里指定 `--agent.logger tensorboard` 把指标记到本地，避免默认的 W&B 日志流程要求登录。第一次启动会编译 Warp 内核。训练默认在后台计算物理状态，不需要打开交互窗口。观察终端是否出现迭代统计，再找刚生成的模型文件。
+
+```powershell
+Get-ChildItem .\logs -Recurse -Filter 'model_*.pt' | Sort-Object LastWriteTime -Descending | Select-Object -First 5 FullName, LastWriteTime
+```
+
+### 本机实际跑出了什么
+
+2026 年 12 月 12 日，在 Windows、RTX 5060 Ti、Python 3.13.12、mjlab 1.6.0 和 PyTorch 2.9.0+cu128 上完成了两轮训练。下面是从同一份终端日志中摘出的关键行。
+
+```text
+[INFO] Training with: device=cuda:0, seed=42, rank=0
+| Number of environments | 64     |
+Learning iteration 0/2
+Learning iteration 1/2
+Mean reward: 0.03
+```
+
+轮次从 0 开始计数，因此第二轮保存为 `model_1.pt`。打开 `logs/rsl_rl/lainlab_opendoge_flat_velocity/` 下本次运行的时间戳目录，可以找到两个模型、TensorBoard 事件文件和 `params` 配置。单看这里的奖励值无法判断机器狗是否学会了行走。
+
+## 3. 开始正式训练
+
+短跑成功后，重新启动一轮独立训练。下面从 1024 个并行环境开始，沿用平地任务默认的 9000 轮和每 100 轮保存一次的配置。1024 是试用起点，显存占用取决于机器和其他正在运行的程序。
+
+```powershell
+uv run --no-sync src-train $task --agent.logger tensorboard --env.scene.num-envs 1024
+```
+
+在训练目录另开 PowerShell，运行 `uv run --no-sync tensorboard --logdir logs/rsl_rl`，用浏览器打开终端显示的本地地址，选择本次实验查看曲线。另开一个终端执行 `nvidia-smi -l 2` 观察显存。如果出现 `CUDA out of memory`，依次降到 512、256。比较不同轮次时固定并行数和任务配置，观察平均回合长度是否增加、速度跟踪是否改善。能长时间站着也可能得不到理想的跟踪效果。
+
+## 4. 回放自己的模型
+
+在训练仓库根目录执行下面的命令。先核对路径，避免误选两轮短跑的模型。若有多个实验，可把 `$ckpt` 改成目标文件的完整路径。
+
+```powershell
+$task = "LainLab-OpenDoge-Flat"
+$ckpt = (Get-ChildItem .\logs -Recurse -Filter 'model_*.pt' | Where-Object FullName -Match 'lainlab_opendoge_flat_velocity' | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+if (-not $ckpt) { throw "未找到平地模型，请检查训练输出目录" }
+$ckpt
+uv run --no-sync src-play $task --checkpoint-file "$ckpt" --num-envs 1 --viewer viser
+```
+
+按终端提示打开回放页面。先看零速时是否站稳，再给一个较小的前进指令，最后归零看能否停住。用 Ctrl+C 结束回放。想看仓库提供的参考表现，可另跑 `uv run --no-sync baseline-play opendoge flat --num-envs 1`。这个命令加载的是随仓库发布的策略。
+
+## 5. 导出 ONNX
+
+```powershell
+uv run --no-sync opendoge-export $task --checkpoint "$ckpt" --output .\my_flat.onnx
+Get-Item .\my_flat.onnx
+```
+
+本机用第二轮的 `model_1.pt` 做了导出测试，输出文件命名为 `smoke.onnx`（765241 字节）。用 ONNX Runtime 传入一组全零观测，输入 `obs` 形状为 `[1, 48]`，输出为 `[1, 12]`。这一步验证了推理接口。
+
+保留原始 `.pt` 用于后续训练。导出的 `my_flat.onnx` 用于推理，先检查输入名、观测顺序、动作缩放和关节顺序，再做 [部署侧仿真](/docs/01-quick-start/first-run)。即使输入输出维度一致，也可能因为顺序不同而摔倒。
+
+想了解奖励和训练参数，继续看 [训练与调优](/docs/05-ai/training-tuning)。

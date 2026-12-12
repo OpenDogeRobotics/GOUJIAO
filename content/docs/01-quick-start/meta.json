@@ -10,6 +10,11 @@
     "toolchain-prep",
     "project-overview",
     "environment-setup",
-    "first-run"
+    "first-run",
+    "windows-sim",
+    "first-training",
+    "web-training",
+    "sim2real",
+    "embodied-vibecoding"
   ]
 }

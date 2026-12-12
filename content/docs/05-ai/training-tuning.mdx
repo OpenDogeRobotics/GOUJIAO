@@ -5,6 +5,8 @@ description: mjlab 训练、baseline、ONNX 导出与 48 维 Sim2Real
 
 # 训练调优与部署 🚀
 
+Windows 用户可跟着[用 mjlab 训练第一个行走策略](/docs/01-quick-start/first-training)，安装独立环境并检查训练产物。
+
 ## 这一章在干嘛
 
 前几章讲了 RL、模仿学习和视觉的理论。这一章进入实战：用 **mjlab 1.6 + RSL-RL PPO** 训练 OpenDoge，回放 baseline，导出 ONNX，再通过 48 维契约部署到 MuJoCo 和实机。
@@ -40,7 +42,7 @@ description: mjlab 训练、baseline、ONNX 导出与 48 维 Sim2Real
 git clone -b mjlab https://github.com/OpenDogeRobotics/OpenDoge_train.git
 cd OpenDoge_train
 uv sync --extra cu128        # CPU 检查用 --extra cpu
-uv run list-envs
+uv run --no-sync src-list-envs
 ```
 
 ---
@@ -69,10 +71,10 @@ src/baseline/opendoge/
 每个目录都有 `baseline.json`、`model.pt`、`policy.onnx`。
 
 ```bash
-uv run baseline-play opendoge flat --device cuda:0 --num-envs 1
-uv run baseline-play opendoge rough --device cuda:0 --num-envs 1 --no-terminations True
-uv run baseline-play opendoge getup --device cuda:0 --num-envs 1
-uv run baseline-play opendoge skills --num-envs 16
+uv run --no-sync baseline-play opendoge flat --device cuda:0 --num-envs 1
+uv run --no-sync baseline-play opendoge rough --device cuda:0 --num-envs 1 --no-terminations True
+uv run --no-sync baseline-play opendoge getup --device cuda:0 --num-envs 1
+uv run --no-sync baseline-play opendoge skills --num-envs 16
 ```
 
 Viser 会在浏览器里打开回放界面；多技能任务可以给不同环境分配不同技能。
@@ -83,20 +85,20 @@ Viser 会在浏览器里打开回放界面；多技能任务可以给不同环�
 
 ```bash
 # 平地速度跟踪
-uv run train LainLab-OpenDoge-Flat --env.scene.num-envs 4096
+uv run --no-sync src-train LainLab-OpenDoge-Flat --env.scene.num-envs 4096
 
 # 其他单技能
-uv run train LainLab-OpenDoge-Getup      --env.scene.num-envs 4096
-uv run train LainLab-OpenDoge-Handstand  --env.scene.num-envs 4096
-uv run train LainLab-OpenDoge-Jump       --env.scene.num-envs 4096
-uv run train LainLab-OpenDoge-Skills-Flat --env.scene.num-envs 4096
+uv run --no-sync src-train LainLab-OpenDoge-Getup      --env.scene.num-envs 4096
+uv run --no-sync src-train LainLab-OpenDoge-Handstand  --env.scene.num-envs 4096
+uv run --no-sync src-train LainLab-OpenDoge-Jump       --env.scene.num-envs 4096
+uv run --no-sync src-train LainLab-OpenDoge-Skills-Flat --env.scene.num-envs 4096
 
 # 回放 checkpoint
-uv run play LainLab-OpenDoge-Flat \
+uv run --no-sync src-play LainLab-OpenDoge-Flat \
   --checkpoint-file logs/.../model_1000.pt
 
 # 导出 ONNX
-uv run opendoge-export LainLab-OpenDoge-Flat \
+uv run --no-sync opendoge-export LainLab-OpenDoge-Flat \
   --checkpoint <ckpt> --output policy.onnx
 ```
 
@@ -162,6 +164,8 @@ uv run opendoge-export LainLab-OpenDoge-Flat \
 ## 5.4.5 Sim2Real：从 ONNX 到实机
 
 ### 先对齐契约
+
+先看 [七组部署仿真对照实验](/docs/01-quick-start/sim2real)，了解关节反馈延迟和速度估计如何影响行走。
 
 | 项目 | 训练 / 仿真 | 实机部署 |
 |------|-------------|----------|
@@ -236,7 +240,7 @@ POLICY_PATH=policy/opendoge_flat.onnx ./scripts/start_robot.sh policy
 
 ## 本章小结
 
-1. **训练主线**——mjlab 1.6 + RSL-RL PPO，`uv run train` / `baseline-play` / `opendoge-export`；
+1. **训练主线**——mjlab 1.6 + RSL-RL PPO，`uv run --no-sync src-train` / `baseline-play` / `opendoge-export`；
 2. **任务与 baseline**——6 个任务、4 个可直接回放的 baseline；
 3. **多技能**——BC 交付，57 维，切换矩阵约 0.94，但不能直接上 48 维实机；
 4. **Sim2Real**——先 Sim2Sim，再 dry/damping/low-gain/policy，严格对齐 48 维契约；
