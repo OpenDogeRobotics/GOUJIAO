@@ -69,6 +69,7 @@ OpenDoge（OpenDog V1.1）是一台 **12 自由度小型四足机器人**，也�
 教程强调**可复现**：命令、代码和参数都对应 OpenDoge 当前主线（mjlab 1.6 + RSL-RL PPO、非 ROS C++17 部署），旧 Isaac Gym / ROS2 / 49 维内容会明确标注为历史版本。
 
 - 只想先体验：打开[在线仿真器](https://opendogerobotics.github.io/)，浏览器里直接跑策略；
+- 想跟着教程操作：打开[OpenDoge 教程网站](https://opendogerobotics.github.io/GOUJIAO/)；
 - 想从零学：从 `content/docs/01-quick-start/` 开始按顺序阅读；
 - 想直接上手训练：看 `05-ai` 与 `OpenDoge_train` 仓库。
 
@@ -88,6 +89,7 @@ AI 问答为可选功能，需在 `.env.local` 配置 `OPENROUTER_API_KEY`；站
 ## 相关链接
 
 - 教程仓库：<https://github.com/OpenDogeRobotics/GOUJIAO>
+- 教程网站：<https://opendogerobotics.github.io/GOUJIAO/>
 - 项目总览：[OpenDoge_origin](https://github.com/OpenDogeRobotics/OpenDoge_origin)
 - 在线仿真器：<https://opendogerobotics.github.io/>
 - 问题反馈：欢迎提交 Issue / PR，附上系统、命令、完整报错和相关仓库的 commit
