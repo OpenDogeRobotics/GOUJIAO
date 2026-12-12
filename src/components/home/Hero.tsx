@@ -18,6 +18,8 @@ const capabilities = [
 ];
 
 export default function Hero() {
+  const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? '';
+
   return (
     <section className="relative overflow-hidden border-b border-home-line">
       <div className="home-grid pointer-events-none absolute inset-0" aria-hidden="true" />
@@ -82,7 +84,7 @@ export default function Hero() {
               aria-hidden="true"
             />
             <Image
-              src="/images/opendoge-simulator.png"
+              src={`${basePath}/images/opendoge-simulator.png`}
               alt="OpenDoge 浏览器仿真器，黑白点阵风格的四足机器人"
               width={1448}
               height={1086}
